@@ -19,6 +19,10 @@ pkg_check_modules(DRM REQUIRED libdrm)
 # protocol pollers, REST API, and the future ladder VM.
 pkg_check_modules(MDCU_POOL REQUIRED mdcu-pool)
 
+# json-c — the Modbus master reads its poll-list config (a JSON document shared
+# with the firmware REST server) from disk.
+pkg_check_modules(JSONC REQUIRED json-c)
+
 add_executable(miniplc-hmi
     main.c
     menu.c
@@ -32,6 +36,7 @@ target_include_directories(miniplc-hmi PRIVATE
     ${MODBUS_INCLUDE_DIRS}
     ${DRM_INCLUDE_DIRS}
     ${MDCU_POOL_INCLUDE_DIRS}
+    ${JSONC_INCLUDE_DIRS}
     ${CMAKE_CURRENT_SOURCE_DIR}
 )
 
@@ -52,6 +57,7 @@ target_link_libraries(miniplc-hmi PRIVATE
     ${MODBUS_LIBRARIES}
     ${DRM_LIBRARIES}
     ${MDCU_POOL_LIBRARIES}
+    ${JSONC_LIBRARIES}
     m
     pthread
     rt
@@ -62,6 +68,7 @@ target_link_directories(miniplc-hmi PRIVATE
     ${MODBUS_LIBRARY_DIRS}
     ${DRM_LIBRARY_DIRS}
     ${MDCU_POOL_LIBRARY_DIRS}
+    ${JSONC_LIBRARY_DIRS}
 )
 
 include(GNUInstallDirs)

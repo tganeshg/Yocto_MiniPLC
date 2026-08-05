@@ -70,7 +70,9 @@ Touchscreen (LVGL HMI)
 
 **Also landed (cross-cutting):** `libmdcu-pool` shared register pool
 recipe; HMI Overview redesign (device/gauges/network/protocol/Fieldbus
-cards); FlexiDon iX branding + logo on HMI header and web sidebar.
+cards); FlexiDon iX branding + logo on HMI header and web sidebar;
+**NTP / time sync** (chrony + REST config + web Settings page + HMI epoch
+pool mirror) — see the NTP section below.
 
 ---
 
@@ -155,6 +157,48 @@ python3 meta-miniplc/tests/modbus/run_phase1_test.py
 - **Polling only when Protocols tab is open.**  `menu_loop()` dispatches
   on `current_mmId`, so success/error counters freeze on other tabs.
   Acceptable for an HMI; revisit if we want true background polling.
+
+---
+
+## NTP / time sync ✅ DONE & VERIFIED ON HARDWARE
+
+**Goal:** The Pi B+ has no RTC battery (boots to 2018), so give it a
+configurable NTP client plus a UI to manage servers and sync cadence.
+chrony owns the time; the firmware owns its config; the web Settings page
+drives it.
+
+**What landed:**
+
+- **Yocto** — `packagegroup-miniplc.bb` pulls `chrony` + `chronyc`. chrony
+  ships a sysvinit script (`/etc/init.d/chronyd`) that auto-starts via
+  `update-rc.d` defaults. Now baked into `rpi-test-image`.
+- **Firmware REST** (`plc-firmware-src/api/rest_api.c`) — owns
+  `/etc/plc/ntp.json` and regenerates `/etc/chrony.conf` from it:
+  - `GET  /api/config/ntp` — current config (or built-in default:
+    disabled, `pool.ntp.org`, 1024 s)
+  - `POST /api/config/ntp` — validate `{enabled, servers[], syncIntervalSec}`,
+    persist JSON, rewrite `chrony.conf` (`server <h> iburst minpoll/maxpoll`,
+    `makestep 1 -1` so a battery-less boot always steps), restart/stop chronyd
+  - `GET  /api/config/ntp/status` — parses `chronyc -n tracking`
+    (reference server, stratum, last offset, last sync epoch, synchronized)
+  - `POST /api/config/ntp/sync` — `chronyc makestep` to force an immediate step
+  - Host-name allow-list on servers rejects shell/config-injection chars.
+    Path defines added to `plc-firmware-src/core/paths.h`
+    (`MINIPLC_NTP_CFG`, `MINIPLC_CHRONY_CONF`).
+- **Web** (`recipes-miniplc/web/src/`) — `pages/Settings.jsx` NTP card +
+  `api/ntp.js` (live endpoint with graceful demo fallback; reports
+  `source: "live" | "demo"`).
+- **HMI epoch mirror fix** (`miniplc-hmi/files/menu.c`) — the SYS-slot pool
+  writes (epoch, uptime, CPU temp, heartbeat) were trapped in
+  `overview_update()` and froze on other tabs, so the web "Device Clock"
+  stalled after a step. Moved into a screen-independent `sys_pool_update()`
+  called every `menu_loop()` pass, so `MDCU_SYS_EPOCH` now tracks wall clock
+  on any tab.
+
+**Verified on hardware:** chrony stepped the clock 2018 → 2026-08-05
+17:07 UTC; all four REST endpoints work through nginx; status reports real
+server/stratum/offset with `synchronized: true`; web Device Clock tracks
+wall time on every tab.
 
 ---
 
@@ -291,6 +335,13 @@ tar -czf web-dist.tar.gz -C dist .
 | `recipes-graphics/lvgl/lvgl_9.4.0.bb` | Verify `lv_conf.h` for both 5" and 7" panels | ⚠️ partial |
 | `recipes-miniplc/miniplc-hmi/miniplc-hmi_1.0.bb` | Add `dlms.c/h` to SRC_URI | ❌ |
 | `recipes-miniplc/plc-firmware/plc-firmware_0.1.bb` | Add protocol clients to CMake | ❌ |
+
+**Build-host note (tar 1.35 vs pseudo):** on this host (Ubuntu 26.04 /
+glibc 2.43) the system GNU tar 1.35 uses `O_PATH` dir fds that pseudo 1.9.0
+(kirkstone) can't map, so **every** `do_package` aborts. Fixed by pinning a
+locally built GNU **tar 1.34** via `tools/env-fix.sh` (prepended to `PATH`
+before `oe-init-build-env`). Full `rpi-test-image` builds cleanly with it.
+See `BUILD.md` §4 and `tools/README.md`.
 
 ---
 

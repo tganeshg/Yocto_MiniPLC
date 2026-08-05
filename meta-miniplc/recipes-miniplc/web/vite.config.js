@@ -10,8 +10,12 @@ const API_TARGET = process.env.VITE_API_TARGET || "http://10.42.0.252";
 
 export default defineConfig({
   plugins: [react()],
-  // Relative base so the bundle works regardless of the mount path.
-  base: "./",
+  // Absolute base: nginx serves the bundle at the device root ("/") with an
+  // SPA fallback (try_files ... /index.html). A relative "./" base breaks on
+  // nested routes -- refreshing /protocols/modbus would request
+  // /protocols/assets/*.js, miss, and fall back to index.html (HTML served as
+  // JS -> blank page). Absolute "/assets/*" resolves the same on every route.
+  base: "/",
   server: {
     host: true,
     port: 5173,

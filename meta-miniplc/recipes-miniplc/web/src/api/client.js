@@ -29,7 +29,15 @@ async function request(path, { method = "GET", body, timeout = DEFAULT_TIMEOUT_M
       body: body ? JSON.stringify(body) : undefined,
       signal: ctrl.signal,
     });
-    if (!res.ok) throw new ApiError(`HTTP ${res.status} on ${path}`, res.status);
+    if (!res.ok) {
+      // Surface the server's `{ error }` message when present (validation, etc.)
+      let detail = "";
+      try {
+        const t = await res.text();
+        if (t) { const j = JSON.parse(t); if (j && j.error) detail = `: ${j.error}`; }
+      } catch { /* non-JSON body — ignore */ }
+      throw new ApiError(`HTTP ${res.status} on ${path}${detail}`, res.status);
+    }
     const text = await res.text();
     return text ? JSON.parse(text) : null;
   } finally {

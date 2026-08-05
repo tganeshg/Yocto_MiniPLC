@@ -77,7 +77,10 @@ source for `mini-plc-web` now lives in-layer at `recipes-miniplc/web/`;
 the recipe ships a pre-built `web-dist.tar.gz` regenerated from it
 (`npm ci && npm run build`, then tar `dist/`).
 
-The `packagegroup-miniplc` ties them together so `IMAGE_INSTALL += "packagegroup-miniplc"` is enough to pull the whole product in.
+The `packagegroup-miniplc` ties them together so `IMAGE_INSTALL += "packagegroup-miniplc"` is enough to pull the whole product in. It also
+pulls the runtime dependencies the product needs on target — including
+**chrony** + **chronyc** for NTP time sync (the Pi B+ has no RTC battery;
+the firmware configures chrony over REST from the web Settings page).
 
 ---
 
@@ -103,9 +106,14 @@ If you used `bin/setup_yocto.sh` in the parent `yocto/` directory, it
 already adds this layer to `bblayers.conf`. Just:
 
 ```bash
+source ../tools/env-fix.sh   # pin pseudo-safe GNU tar 1.34 (see BUILD.md §4)
 source poky/oe-init-build-env build
 bitbake rpi-test-image
 ```
+
+> On hosts shipping GNU tar 1.35 (e.g. Ubuntu 26.04 / glibc 2.43), tar's
+> `O_PATH` dir fds break pseudo's `do_package`. `tools/env-fix.sh` pins a
+> local tar 1.34 to fix it. See **BUILD.md §4** and `tools/README.md`.
 
 ### From a hand-rolled setup
 

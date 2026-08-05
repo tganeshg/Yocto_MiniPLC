@@ -13,8 +13,17 @@ Run once per shell. Sourcing the init script drops you into `build/`.
 
 ```bash
 cd /home/ganesh/Projects/Raspi/Yocto/yocto
+source ../tools/env-fix.sh       # pin pseudo-safe GNU tar 1.34 (see §4)
 source poky/oe-init-build-env build
 ```
+
+> **Why `env-fix.sh`?** This host ships GNU tar 1.35, which breaks pseudo's
+> `do_package` on kirkstone (see §4). `../tools/env-fix.sh` prepends a
+> locally built tar 1.34 to `PATH` so bitbake's HOSTTOOLS resolves the safe
+> one. Source it from the Yocto tree root (before `oe-init-build-env`, while
+> the cwd still holds `build/`). Skipping it makes every `do_package` fail.
+> (`tools/` is a sibling of `yocto/`:
+> `/home/ganesh/Projects/Raspi/Yocto/tools`.)
 
 ## 2. Layer components (recipes)
 
@@ -68,7 +77,58 @@ source /opt/poky/4.0.28/environment-setup-arm1176jzfshf-vfp-poky-linux-gnueabi
 $OBJDUMP -p <path-to-binary> | grep NEEDED
 ```
 
-## 4. Known issue — `do_install` pseudo abort (stale state)
+## 4. Known issue — host GNU tar 1.35 breaks pseudo `do_package`
+
+On this host (Ubuntu 26.04 / glibc 2.43) the system GNU tar is **1.35**.
+Every `do_package` task then fails inside `perform_packagecopy` →
+`oe.path.copytree` (which runs `tar --xattrs -cf - | tar -xf -`) with:
+
+```
+got *at() syscall for unknown directory, fd 4
+unknown base path for fd 4, path lib
+tar: ./usr/lib: Cannot mkdir: Bad address
+```
+
+**Cause:** GNU tar 1.35 opens directories with `O_PATH` and issues `*at()`
+syscalls against those descriptors. The pseudo 1.9.0 fakeroot shim shipped
+with poky kirkstone (4.0.28) cannot map `O_PATH` directory fds, so the copy
+aborts. This is a host-toolchain incompatibility, **not** a recipe error.
+`uninative` doesn't help (host glibc > its 2.41 cap) and buildtools-extended
+4.0.28 also ships tar 1.35.
+
+**Fix:** GNU **tar 1.34** is the last release before the `O_PATH` change and
+packages cleanly under this pseudo. A copy is built and kept at
+`/home/ganesh/Projects/Raspi/Yocto/tools/tar-1.34/bin/tar`.
+`setup_hosttools_dir()` in `poky/meta/classes/base.bbclass` resolves `tar`
+from the launching `PATH` (and only creates `build/tmp/hosttools/tar` if it's
+absent), so pinning it is just a `PATH` prepend:
+
+```bash
+# from the Yocto tree root, before oe-init-build-env
+source ../tools/env-fix.sh       # prepends tar-1.34/bin, clears stale symlink
+```
+
+`env-fix.sh` also removes a stale `build/tmp/hosttools/tar -> /usr/bin/tar`
+symlink so it regenerates against tar 1.34. Verify:
+
+```bash
+readlink -f build/tmp/hosttools/tar
+# → /home/ganesh/Projects/Raspi/Yocto/tools/tar-1.34/bin/tar
+```
+
+To rebuild the helper tar from source (if `tools/tar-1.34/` is lost):
+
+```bash
+cd /home/ganesh/Projects/Raspi/Yocto/tools
+curl -LO https://ftp.gnu.org/gnu/tar/tar-1.34.tar.gz
+tar xf tar-1.34.tar.gz && cd tar-1.34
+FORCE_UNSAFE_CONFIGURE=1 ./configure --prefix=/home/ganesh/Projects/Raspi/Yocto/tools/tar-1.34
+make && make install
+```
+
+See `/home/ganesh/Projects/Raspi/Yocto/tools/README.md` for the full write-up.
+
+## 5. Known issue — `do_install` pseudo abort (stale state)
 
 `do_install` may abort under pseudo/fakeroot with:
 
@@ -103,7 +163,7 @@ To verify code changes without packaging, `bitbake -c compile <recipe>` also
 works (compilation and linking happen there). For quick on-device iteration
 without a full image flash, deploy the linked ELF directly (below).
 
-## 5. Deploy a single binary to the device (bypasses packaging)
+## 6. Deploy a single binary to the device (bypasses packaging)
 
 For iterating on one component without a full image flash:
 

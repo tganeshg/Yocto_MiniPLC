@@ -272,6 +272,38 @@ body {
   color: var(--mdcu-accent);
 }
 
+/* ---- tabs (protocol pages) ---- */
+/* Drive Bootstrap's own nav-tabs CSS variables so the theme tokens win in
+   both light and dark without specificity fights. */
+.mdcu-tabs {
+  --bs-nav-tabs-border-color: var(--mdcu-border);
+  --bs-nav-tabs-link-hover-border-color: transparent;
+  --bs-nav-tabs-link-active-color: var(--mdcu-primary);
+  --bs-nav-tabs-link-active-bg: var(--mdcu-surface);
+  --bs-nav-tabs-link-active-border-color: var(--mdcu-border) var(--mdcu-border) var(--mdcu-surface);
+  --bs-nav-link-color: var(--mdcu-text-muted);
+  --bs-nav-link-hover-color: var(--mdcu-text);
+  gap: 0.25rem;
+}
+.mdcu-tabs .nav-link {
+  font-weight: 600;
+  padding: 0.5rem 1rem;
+}
+.mdcu-tabs .nav-link:not(.active):hover {
+  background: var(--mdcu-surface-2);
+}
+
+/* ---- themed modal (poll-entry editor) ---- */
+.mdcu-modal {
+  background: var(--mdcu-surface);
+  color: var(--mdcu-text);
+  border: 1px solid var(--mdcu-border);
+}
+.mdcu-modal .modal-header,
+.mdcu-modal .modal-footer {
+  border-color: var(--mdcu-border);
+}
+
 /* ===== Overview --- Command Center ===== */
 .ov-updated {
   font-size: 0.78rem;

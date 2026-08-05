@@ -1,8 +1,20 @@
 import { Routes, Route } from "react-router-dom";
 import AppShell from "./layout/AppShell.jsx";
 import Overview from "./pages/Overview.jsx";
+import Modbus from "./pages/Modbus.jsx";
+import Status from "./pages/Status.jsx";
+import Settings from "./pages/Settings.jsx";
 import Placeholder from "./pages/Placeholder.jsx";
 import { NAV_LEAVES } from "./layout/navModel.js";
+
+// Implemented pages keyed by route --- everything else falls back to the
+// roadmap placeholder until its section is built.
+const PAGES = {
+  "/": <Overview />,
+  "/protocols/modbus": <Modbus />,
+  "/status": <Status />,
+  "/settings": <Settings />,
+};
 
 /*
  * App --- route table generated from navModel.js so every sidebar entry has a
@@ -20,7 +32,7 @@ export default function App() {
           path={item.to}
           element={page(
             item.label,
-            item.to === "/" ? <Overview /> : <Placeholder name={item.label} />
+            PAGES[item.to] || <Placeholder name={item.label} />
           )}
         />
       ))}

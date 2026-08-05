@@ -1,3 +1,8 @@
+/* strptime()/timegm() are XSI/GNU extensions --- enable before any include. */
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
+
 #include "rest_api.h"
 
 #include "config/device_config.h"
@@ -31,6 +36,13 @@ static int handle_config_get(struct mg_connection *conn, void *cbdata);
 static int handle_config_post(struct mg_connection *conn, void *cbdata);
 static int handle_system_time_get(struct mg_connection *conn, void *cbdata);
 static int handle_system_time_post(struct mg_connection *conn, void *cbdata);
+static int handle_modbus_master(struct mg_connection *conn, void *cbdata);
+static int handle_modbus_master_get(struct mg_connection *conn, void *cbdata);
+static int handle_modbus_master_post(struct mg_connection *conn, void *cbdata);
+static int handle_modbus_master_status(struct mg_connection *conn, void *cbdata);
+static int handle_ntp(struct mg_connection *conn, void *cbdata);
+static int handle_ntp_status(struct mg_connection *conn, void *cbdata);
+static int handle_ntp_sync(struct mg_connection *conn, void *cbdata);
 
 static void send_headers_json(struct mg_connection *conn, int code)
 {
@@ -78,6 +90,18 @@ static void reply_json_error(struct mg_connection *conn, int http_code, const ch
     struct json_object *o = json_object_new_object();
     json_object_object_add(o, "error", json_object_new_string(msg));
     reply_json_obj(conn, http_code, o);
+}
+
+/* Restart the HMI so it reloads its on-disk config (Modbus master, etc.).
+ * The shipped image is sysvinit + busybox (no systemctl), so prefer the
+ * init script; fall back to systemctl for systemd-based images. Non-blocking
+ * semantics: the caller has already replied by the time the HMI cycles. */
+static void restart_hmi(void)
+{
+    if (access("/etc/init.d/miniplc-hmi", X_OK) == 0)
+        (void)system("/etc/init.d/miniplc-hmi restart >/dev/null 2>&1");
+    else
+        (void)system("systemctl try-restart miniplc-hmi.service 2>/dev/null");
 }
 
 static int miniplc_save_post_body(struct mg_connection *conn, const char *path)
@@ -394,7 +418,7 @@ static int handle_project_apply(struct mg_connection *conn, void *cbdata)
         return 400;
     }
     plc_engine_logic_start();
-    (void)system("systemctl try-restart miniplc-hmi.service 2>/dev/null");
+    restart_hmi();
     struct json_object *o = json_object_new_object();
     json_object_object_add(o, "ok", json_object_new_boolean(1));
     reply_json_obj(conn, 200, o);
@@ -413,6 +437,747 @@ static int handle_config(struct mg_connection *conn, void *cbdata)
         return handle_config_post(conn, cbdata);
     reply_json_error(conn, 405, "method not allowed");
     return 405;
+}
+
+/* ---- Modbus master (JSON poll-list config) -------------------------------
+ * The Modbus TCP master runs in the HMI process, not here. These handlers
+ * own the on-disk config the HMI reads on start; the live status is published
+ * by the HMI into reserved SYS pool slots (see MDCU_SYS_MBM_* in
+ * mdcu_regmap.h). The config document is:
+ *   { "connection": { "enabled":bool, "transport":"tcp|rtu", "pollMs":int,
+ *                     tcp:  "ip":str, "port":int,
+ *                     rtu:  "serialPort":str(/dev/tty*), "baud":int,
+ *                           "parity":"N|E|O", "dataBits":7|8, "stopBits":1|2 },
+ *     "reads": [ { "id":str, "name":str, "enabled":bool, "unitId":int,
+ *                  "fn":"coil|discrete|input|holding", "address":int,
+ *                  "dataType":"bool|uint16|int16|uint32|int32|uint64|int64|
+ *                              float32|float64|string",
+ *                  "quantity":int, "wordOrder":"ABCD|DCBA|CDAB|BADC",
+ *                  "bit":int(0-15, bool on a register table),
+ *                  "length":int(chars, string only),
+ *                  "enum":str("0:Off;1:Run;2:Fault", display-only),
+ *                  "multiplier":double, "poolAddress":int }, ... ] }
+ * POST validates the whole document, rewrites the file, and restarts the HMI
+ * so mb_load_config() picks it up. */
+#define MBM_DEF_PORT    502
+#define MBM_DEF_POLLMS  1000
+#define MBM_MAX_READS   64
+
+/* Accept only characters valid in a dotted IPv4 or a short hostname. The HMI's
+ * ip field is char[16], so cap at 15. */
+static int mbm_host_ok(const char *s)
+{
+    size_t n = s ? strlen(s) : 0;
+    if (n == 0 || n > 15)
+        return 0;
+    for (size_t i = 0; i < n; i++) {
+        char c = s[i];
+        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') ||
+              (c >= 'A' && c <= 'Z') || c == '.' || c == '-'))
+            return 0;
+    }
+    return 1;
+}
+
+/* Function code family: 1 = bit table (coil/discrete), 0 = register table
+ * (input/holding), -1 = unknown. */
+static int mbm_fn_is_bit(const char *fn)
+{
+    if (!fn) return -1;
+    if (!strcmp(fn, "coil") || !strcmp(fn, "discrete")) return 1;
+    if (!strcmp(fn, "input") || !strcmp(fn, "holding")) return 0;
+    return -1;
+}
+
+/* Registers consumed by one element of a fixed-width data type. Returns:
+ *   >0  fixed width (1/2/4 registers),
+ *    0  variable width ("string" — resolved from the length field),
+ *   -1  unknown type. */
+static int mbm_dtype_regs(const char *dt)
+{
+    if (!dt) return -1;
+    if (!strcmp(dt, "bool") || !strcmp(dt, "bit"))                        return 1;
+    if (!strcmp(dt, "uint16") || !strcmp(dt, "int16"))                    return 1;
+    if (!strcmp(dt, "uint32") || !strcmp(dt, "int32") || !strcmp(dt, "float32")) return 2;
+    if (!strcmp(dt, "uint64") || !strcmp(dt, "int64") || !strcmp(dt, "float64")) return 4;
+    if (!strcmp(dt, "string")) return 0;
+    return -1;
+}
+
+/* bool/bit data type (a single boolean, from a bit table or a register bit). */
+static int mbm_dtype_is_bit(const char *dt)
+{
+    return dt && (!strcmp(dt, "bool") || !strcmp(dt, "bit"));
+}
+
+static int mbm_dtype_is_string(const char *dt)
+{
+    return dt && !strcmp(dt, "string");
+}
+
+/* Accept the four byte/word orderings, plus legacy hi/lo aliases. */
+static int mbm_wordorder_ok(const char *wo)
+{
+    return wo && (!strcmp(wo, "ABCD") || !strcmp(wo, "DCBA") ||
+                  !strcmp(wo, "CDAB") || !strcmp(wo, "BADC") ||
+                  !strcmp(wo, "hi")   || !strcmp(wo, "lo"));
+}
+
+static int mbm_str_field(struct json_object *o, const char *key, const char **out)
+{
+    struct json_object *j = NULL;
+    if (json_object_object_get_ex(o, key, &j) && json_object_is_type(j, json_type_string)) {
+        *out = json_object_get_string(j);
+        return 1;
+    }
+    return 0;
+}
+
+/* Validate one read entry. Returns 1 on success, 0 on failure with *err set to
+ * a static message. */
+static int mbm_read_ok(struct json_object *e, const char **err)
+{
+    const char *fn = NULL, *dt = NULL, *wo = NULL;
+    struct json_object *j = NULL;
+
+    if (!json_object_is_type(e, json_type_object)) { *err = "read entry not an object"; return 0; }
+
+    if (!mbm_str_field(e, "fn", &fn)) { *err = "read.fn missing"; return 0; }
+    int bitfam = mbm_fn_is_bit(fn);
+    if (bitfam < 0) { *err = "read.fn invalid"; return 0; }
+
+    if (!mbm_str_field(e, "dataType", &dt)) { *err = "read.dataType missing"; return 0; }
+    int elem_regs = mbm_dtype_regs(dt);
+    if (elem_regs < 0) { *err = "read.dataType invalid"; return 0; }
+
+    int dt_is_bit = mbm_dtype_is_bit(dt);
+    int dt_is_str = mbm_dtype_is_string(dt);
+
+    /* fn/dataType consistency: coil/discrete tables carry only bool; register
+     * tables carry any type (bool = extract one bit from a register). */
+    if (bitfam && !dt_is_bit) { *err = "coil/discrete function needs bool dataType"; return 0; }
+
+    /* wordOrder is optional; if present it must be one of the four orderings. */
+    if (mbm_str_field(e, "wordOrder", &wo) && !mbm_wordorder_ok(wo)) {
+        *err = "read.wordOrder invalid (ABCD|DCBA|CDAB|BADC)"; return 0;
+    }
+
+    int unit = 1, addr = 0, qty = 1, pool = 0, bit = 0, length = 0;
+    if (json_object_object_get_ex(e, "unitId", &j))      unit   = json_object_get_int(j);
+    if (json_object_object_get_ex(e, "address", &j))     addr   = json_object_get_int(j);
+    if (json_object_object_get_ex(e, "quantity", &j))    qty    = json_object_get_int(j);
+    if (json_object_object_get_ex(e, "poolAddress", &j)) pool   = json_object_get_int(j);
+    if (json_object_object_get_ex(e, "bit", &j))         bit    = json_object_get_int(j);
+    if (json_object_object_get_ex(e, "length", &j))      length = json_object_get_int(j);
+
+    if (unit < 0 || unit > 247)   { *err = "read.unitId out of range (0-247)"; return 0; }
+    if (addr < 0 || addr > 65535) { *err = "read.address out of range (0-65535)"; return 0; }
+    if (qty < 1)                  { *err = "read.quantity must be >= 1"; return 0; }
+
+    /* bit index only applies to bool on a register table. */
+    if (!bitfam && dt_is_bit && (bit < 0 || bit > 15)) {
+        *err = "read.bit out of range (0-15)"; return 0;
+    }
+
+    /* Compute the Modbus transfer size and the pool footprint. */
+    long regs_read, pool_words;
+    if (bitfam) {
+        /* coil/discrete: qty bits, each stored as one pool word. */
+        if (qty > 2000) { *err = "read.quantity exceeds 2000 bits"; return 0; }
+        regs_read  = 0;
+        pool_words = qty;
+    } else if (dt_is_str) {
+        /* string: one fixed-length string (quantity is ignored). */
+        if (length < 1 || length > 250) { *err = "read.length out of range (1-250 chars)"; return 0; }
+        regs_read  = (length + 1) / 2;
+        pool_words = regs_read;
+    } else if (dt_is_bit) {
+        /* bool on a register table: read qty registers, extract one bit each. */
+        regs_read  = qty;
+        pool_words = qty;
+    } else {
+        regs_read  = (long)qty * elem_regs;
+        pool_words = regs_read;
+    }
+
+    if (!bitfam && regs_read > 125) { *err = "read transfer exceeds 125 registers"; return 0; }
+
+    /* Pool footprint must fit inside the R (general/shared) range where
+     * protocol pollers live: [6000, 49999]. S and I are off-limits. */
+    long base = (long)MDCU_RNG_R_BASE;
+    long end  = base + (long)MDCU_RNG_R_LEN - 1;
+    if (pool < base || pool + pool_words - 1 > end) { *err = "read.poolAddress footprint out of R (general) range"; return 0; }
+
+    return 1;
+}
+
+/* Standard Modbus RTU baud rates. */
+static int mbm_baud_ok(int b)
+{
+    switch (b) {
+        case 1200: case 2400: case 4800: case 9600:
+        case 19200: case 38400: case 57600: case 115200: return 1;
+    }
+    return 0;
+}
+
+/* Serial device path: must be a /dev/... node, conservative char set, <=31. */
+static int mbm_serial_ok(const char *s)
+{
+    size_t n = s ? strlen(s) : 0;
+    if (n < 6 || n > 31)          return 0;
+    if (strncmp(s, "/dev/", 5))   return 0;
+    for (size_t i = 0; i < n; i++) {
+        char c = s[i];
+        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') ||
+              (c >= 'A' && c <= 'Z') || c == '/' || c == '.' ||
+              c == '-' || c == '_'))
+            return 0;
+    }
+    return 1;
+}
+
+/* Validate the connection block. transport ∈ {tcp, rtu}; tcp needs ip/port,
+ * rtu needs serialPort/baud/parity/dataBits/stopBits. Returns 1 on success,
+ * 0 with *err set on failure. */
+static int mbm_conn_ok(struct json_object *c, const char **err)
+{
+    struct json_object *j = NULL;
+    const char *transport = "tcp";
+    (void)mbm_str_field(c, "transport", &transport);
+
+    int pollMs = MBM_DEF_POLLMS;
+    if (json_object_object_get_ex(c, "pollMs", &j)) pollMs = json_object_get_int(j);
+    if (pollMs < 50 || pollMs > 3600000) { *err = "connection.pollMs out of range (50-3600000)"; return 0; }
+
+    if (!strcmp(transport, "tcp")) {
+        const char *ip = "";
+        int port = MBM_DEF_PORT;
+        (void)mbm_str_field(c, "ip", &ip);
+        if (json_object_object_get_ex(c, "port", &j)) port = json_object_get_int(j);
+        if (!mbm_host_ok(ip))         { *err = "connection.ip invalid"; return 0; }
+        if (port < 1 || port > 65535) { *err = "connection.port out of range (1-65535)"; return 0; }
+    } else if (!strcmp(transport, "rtu")) {
+        const char *sp = "", *parity = "N";
+        int baud = 9600, dataBits = 8, stopBits = 1;
+        (void)mbm_str_field(c, "serialPort", &sp);
+        (void)mbm_str_field(c, "parity", &parity);
+        if (json_object_object_get_ex(c, "baud", &j))     baud     = json_object_get_int(j);
+        if (json_object_object_get_ex(c, "dataBits", &j)) dataBits = json_object_get_int(j);
+        if (json_object_object_get_ex(c, "stopBits", &j)) stopBits = json_object_get_int(j);
+        if (!mbm_serial_ok(sp)) { *err = "connection.serialPort invalid (/dev/tty*)"; return 0; }
+        if (!mbm_baud_ok(baud)) { *err = "connection.baud invalid"; return 0; }
+        if (strcmp(parity, "N") && strcmp(parity, "E") && strcmp(parity, "O")) {
+            *err = "connection.parity invalid (N|E|O)"; return 0;
+        }
+        if (dataBits != 7 && dataBits != 8) { *err = "connection.dataBits invalid (7|8)"; return 0; }
+        if (stopBits != 1 && stopBits != 2) { *err = "connection.stopBits invalid (1|2)"; return 0; }
+    } else {
+        *err = "connection.transport invalid (tcp|rtu)"; return 0;
+    }
+    return 1;
+}
+
+/* Build a sane default config document (disabled, TCP, no reads). */
+static struct json_object *mbm_default_doc(void)
+{
+    struct json_object *root = json_object_new_object();
+    struct json_object *conn = json_object_new_object();
+    json_object_object_add(conn, "enabled",   json_object_new_boolean(0));
+    json_object_object_add(conn, "transport", json_object_new_string("tcp"));
+    json_object_object_add(conn, "ip",        json_object_new_string(""));
+    json_object_object_add(conn, "port",      json_object_new_int(MBM_DEF_PORT));
+    json_object_object_add(conn, "pollMs",    json_object_new_int(MBM_DEF_POLLMS));
+    json_object_object_add(root, "connection", conn);
+    json_object_object_add(root, "reads", json_object_new_array());
+    return root;
+}
+
+static int handle_modbus_master_get(struct mg_connection *conn, void *cbdata)
+{
+    (void)cbdata;
+    struct json_object *root = NULL;
+
+    /* Echo the on-disk document back if it parses; otherwise a default. */
+    FILE *f = fopen(MINIPLC_MODBUS_MASTER_CFG, "r");
+    if (f) {
+        fseek(f, 0, SEEK_END);
+        long sz = ftell(f);
+        if (sz > 0 && sz < 512 * 1024) {
+            fseek(f, 0, SEEK_SET);
+            char *buf = (char *)malloc((size_t)sz + 1);
+            if (buf) {
+                size_t rd = fread(buf, 1, (size_t)sz, f);
+                buf[rd] = 0;
+                root = json_tokener_parse(buf);
+                free(buf);
+            }
+        }
+        fclose(f);
+    }
+    if (!root || !json_object_is_type(root, json_type_object)) {
+        if (root) json_object_put(root);
+        root = mbm_default_doc();
+    }
+    reply_json_obj(conn, 200, root);
+    return 200;
+}
+
+static int handle_modbus_master_post(struct mg_connection *conn, void *cbdata)
+{
+    (void)cbdata;
+    long long cl = mg_get_request_info(conn)->content_length;
+    if (cl <= 0 || cl > 512 * 1024) {
+        reply_json_error(conn, 400, "bad content length");
+        return 400;
+    }
+    char *buf = (char *)malloc((size_t)cl + 1);
+    if (!buf) {
+        reply_json_error(conn, 500, "alloc");
+        return 500;
+    }
+    long long got = 0;
+    while (got < cl) {
+        int n = mg_read(conn, buf + got, (size_t)(cl - got));
+        if (n <= 0)
+            break;
+        got += n;
+    }
+    buf[got] = 0;
+    struct json_object *root = json_tokener_parse(buf);
+    free(buf);
+    if (!root || !json_object_is_type(root, json_type_object)) {
+        if (root) json_object_put(root);
+        reply_json_error(conn, 400, "invalid json");
+        return 400;
+    }
+
+    /* ---- connection block ---- */
+    struct json_object *conn_o = NULL;
+    if (!json_object_object_get_ex(root, "connection", &conn_o) ||
+        !json_object_is_type(conn_o, json_type_object)) {
+        json_object_put(root);
+        reply_json_error(conn, 400, "missing connection block");
+        return 400;
+    }
+    const char *cerr = "invalid connection values";
+    if (!mbm_conn_ok(conn_o, &cerr)) {
+        json_object_put(root);
+        reply_json_error(conn, 400, cerr);
+        return 400;
+    }
+
+    /* ---- reads array ---- */
+    struct json_object *reads = NULL;
+    if (!json_object_object_get_ex(root, "reads", &reads) ||
+        !json_object_is_type(reads, json_type_array)) {
+        json_object_put(root);
+        reply_json_error(conn, 400, "missing reads array");
+        return 400;
+    }
+    size_t nreads = json_object_array_length(reads);
+    if (nreads > MBM_MAX_READS) {
+        json_object_put(root);
+        reply_json_error(conn, 400, "too many read entries");
+        return 400;
+    }
+    for (size_t i = 0; i < nreads; i++) {
+        const char *err = "invalid read entry";
+        if (!mbm_read_ok(json_object_array_get_idx(reads, i), &err)) {
+            json_object_put(root);
+            reply_json_error(conn, 400, err);
+            return 400;
+        }
+    }
+
+    /* Persist the normalized document. */
+    (void)mkdir("/etc/plc", 0755);
+    FILE *f = fopen(MINIPLC_MODBUS_MASTER_CFG, "w");
+    if (!f) {
+        json_object_put(root);
+        reply_json_error(conn, 500, "cannot write config");
+        return 500;
+    }
+    const char *js = json_object_to_json_string_ext(root, JSON_C_TO_STRING_PRETTY);
+    fputs(js, f);
+    fputc('\n', f);
+    fclose(f);
+    json_object_put(root);
+
+    /* Apply: restart the HMI so mb_load_config() picks up the new file. */
+    restart_hmi();
+
+    send_empty(conn, 204);
+    return 204;
+}
+
+static int handle_modbus_master(struct mg_connection *conn, void *cbdata)
+{
+    (void)cbdata;
+    if (handle_options(conn))
+        return 204;
+    const struct mg_request_info *ri = mg_get_request_info(conn);
+    if (!strcmp(ri->request_method, "GET"))
+        return handle_modbus_master_get(conn, cbdata);
+    if (!strcmp(ri->request_method, "POST"))
+        return handle_modbus_master_post(conn, cbdata);
+    reply_json_error(conn, 405, "method not allowed");
+    return 405;
+}
+
+static int handle_modbus_master_status(struct mg_connection *conn, void *cbdata)
+{
+    (void)cbdata;
+    if (handle_options(conn))
+        return 204;
+    const struct mg_request_info *ri = mg_get_request_info(conn);
+    if (strcmp(ri->request_method, "GET") != 0) {
+        reply_json_error(conn, 405, "method not allowed");
+        return 405;
+    }
+
+    uint16_t flags = 0;
+    uint32_t errs = 0, ok = 0, last = 0;
+    if (mdcu_pool_is_open()) {
+        flags = mdcu_get_u16(MDCU_SYS_MBM_FLAGS);
+        errs  = mdcu_get_u32(MDCU_SYS_MBM_ERRORS);
+        ok    = mdcu_get_u32(MDCU_SYS_MBM_SUCCESS);
+        last  = mdcu_get_u32(MDCU_SYS_MBM_LASTUPD_SEC);
+    }
+
+    json_object *o = json_object_new_object();
+    json_object_object_add(o, "connected",     json_object_new_boolean((flags & MDCU_SYS_MBM_FLAG_CONNECTED) != 0));
+    json_object_object_add(o, "enabled",       json_object_new_boolean((flags & MDCU_SYS_MBM_FLAG_ENABLED) != 0));
+    json_object_object_add(o, "errorCount",    json_object_new_int64((int64_t)errs));
+    json_object_object_add(o, "successCount",  json_object_new_int64((int64_t)ok));
+    json_object_object_add(o, "lastUpdateSec", json_object_new_int64((int64_t)last));
+    reply_json_obj(conn, 200, o);
+    return 200;
+}
+
+/* ===== NTP (chrony) time synchronisation =============================== */
+/*
+ * ntp.json (owned by firmware): { enabled, servers:[...], syncIntervalSec }.
+ * POST rewrites /etc/chrony.conf from it and restarts chronyd (sysvinit).
+ * Status/sync shell out to chronyc. The device ships without an RTC battery,
+ * so an aggressive "makestep 1 -1" lets chrony jump the clock years on the
+ * first good measurement instead of slewing forever.
+ */
+
+#define NTP_MAX_SERVERS   4
+#define NTP_MIN_INTERVAL  16      /* 2^4  */
+#define NTP_MAX_INTERVAL  8192    /* 2^13 */
+
+/* Integer log2 for the poll exponent (interval is a power of two). Rounds
+ * down; the caller has already clamped the interval to [16, 8192]. */
+static int ntp_log2i(int v)
+{
+    int e = 0;
+    while (v > 1) { v >>= 1; e++; }
+    return e;
+}
+
+/* Servers are written verbatim into chrony.conf, so reject anything that
+ * isn't a plain host/IP token (blocks config-injection via newlines etc.). */
+static int ntp_server_ok(const char *s)
+{
+    if (!s || !*s) return 0;
+    size_t n = strlen(s);
+    if (n > 253) return 0;
+    for (size_t i = 0; i < n; i++) {
+        char c = s[i];
+        int ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                 (c >= '0' && c <= '9') ||
+                 c == '.' || c == '-' || c == '_' || c == ':';
+        if (!ok) return 0;
+    }
+    return 1;
+}
+
+/* Default document: NTP off, one pool server, ~17 min poll. */
+static struct json_object *ntp_default_doc(void)
+{
+    struct json_object *root = json_object_new_object();
+    struct json_object *servers = json_object_new_array();
+    json_object_array_add(servers, json_object_new_string("pool.ntp.org"));
+    json_object_object_add(root, "enabled", json_object_new_boolean(0));
+    json_object_object_add(root, "servers", servers);
+    json_object_object_add(root, "syncIntervalSec", json_object_new_int(1024));
+    return root;
+}
+
+/* Regenerate /etc/chrony.conf from the (already-validated) config document. */
+static int ntp_write_chrony_conf(struct json_object *root)
+{
+    struct json_object *servers = NULL, *iv = NULL;
+    json_object_object_get_ex(root, "servers", &servers);
+    json_object_object_get_ex(root, "syncIntervalSec", &iv);
+    int interval = iv ? json_object_get_int(iv) : 1024;
+    if (interval < NTP_MIN_INTERVAL) interval = NTP_MIN_INTERVAL;
+    if (interval > NTP_MAX_INTERVAL) interval = NTP_MAX_INTERVAL;
+    int poll = ntp_log2i(interval);
+
+    FILE *f = fopen(MINIPLC_CHRONY_CONF, "w");
+    if (!f) return -errno;
+
+    fputs("# Generated by plc-firmware from " MINIPLC_NTP_CFG " --- do not edit.\n", f);
+    size_t ns = servers ? json_object_array_length(servers) : 0;
+    for (size_t i = 0; i < ns && i < NTP_MAX_SERVERS; i++) {
+        const char *host = json_object_get_string(json_object_array_get_idx(servers, i));
+        if (ntp_server_ok(host))
+            fprintf(f, "server %s iburst minpoll %d maxpoll %d\n", host, poll, poll);
+    }
+    /* No RTC battery: step the clock hard whenever it's off by >1s. */
+    fputs("makestep 1 -1\n", f);
+    fputs("driftfile /var/lib/chrony/drift\n", f);
+    fputs("rtcsync\n", f);
+    fputs("logdir /var/log/chrony\n", f);
+    fclose(f);
+    return 0;
+}
+
+/* Apply the config: enabled -> (re)write conf + restart chronyd;
+ * disabled -> stop chronyd so it stops disciplining the clock. */
+static void ntp_apply(struct json_object *root)
+{
+    struct json_object *en = NULL;
+    int enabled = json_object_object_get_ex(root, "enabled", &en) &&
+                  json_object_get_boolean(en);
+    if (enabled) {
+        ntp_write_chrony_conf(root);
+        if (access("/etc/init.d/chronyd", X_OK) == 0)
+            (void)system("/etc/init.d/chronyd restart >/dev/null 2>&1");
+        else
+            (void)system("systemctl try-restart chronyd 2>/dev/null");
+    } else {
+        if (access("/etc/init.d/chronyd", X_OK) == 0)
+            (void)system("/etc/init.d/chronyd stop >/dev/null 2>&1");
+        else
+            (void)system("systemctl stop chronyd 2>/dev/null");
+    }
+}
+
+static int handle_ntp_get(struct mg_connection *conn, void *cbdata)
+{
+    (void)cbdata;
+    struct json_object *root = json_object_from_file(MINIPLC_NTP_CFG);
+    if (!root || !json_object_is_type(root, json_type_object)) {
+        if (root) json_object_put(root);
+        root = ntp_default_doc();
+    }
+    reply_json_obj(conn, 200, root);
+    return 200;
+}
+
+static int handle_ntp_post(struct mg_connection *conn, void *cbdata)
+{
+    (void)cbdata;
+    long long cl = mg_get_request_info(conn)->content_length;
+    if (cl <= 0 || cl > 64 * 1024) {
+        reply_json_error(conn, 400, "bad content length");
+        return 400;
+    }
+    char *buf = (char *)malloc((size_t)cl + 1);
+    if (!buf) { reply_json_error(conn, 500, "alloc"); return 500; }
+    long long got = 0;
+    while (got < cl) {
+        int n = mg_read(conn, buf + got, (size_t)(cl - got));
+        if (n <= 0) break;
+        got += n;
+    }
+    buf[got] = 0;
+    struct json_object *root = json_tokener_parse(buf);
+    free(buf);
+    if (!root || !json_object_is_type(root, json_type_object)) {
+        if (root) json_object_put(root);
+        reply_json_error(conn, 400, "invalid json");
+        return 400;
+    }
+
+    /* ---- validate ---- */
+    struct json_object *en = NULL, *servers = NULL, *iv = NULL;
+    int enabled = json_object_object_get_ex(root, "enabled", &en) &&
+                  json_object_get_boolean(en);
+
+    if (!json_object_object_get_ex(root, "servers", &servers) ||
+        !json_object_is_type(servers, json_type_array)) {
+        json_object_put(root);
+        reply_json_error(conn, 400, "missing servers array");
+        return 400;
+    }
+    size_t ns = json_object_array_length(servers);
+    if (ns > NTP_MAX_SERVERS) {
+        json_object_put(root);
+        reply_json_error(conn, 400, "too many servers");
+        return 400;
+    }
+    size_t valid = 0;
+    for (size_t i = 0; i < ns; i++) {
+        const char *host = json_object_get_string(json_object_array_get_idx(servers, i));
+        if (!ntp_server_ok(host)) {
+            json_object_put(root);
+            reply_json_error(conn, 400, "invalid server host");
+            return 400;
+        }
+        valid++;
+    }
+    if (enabled && valid == 0) {
+        json_object_put(root);
+        reply_json_error(conn, 400, "at least one server required when enabled");
+        return 400;
+    }
+    int interval = 1024;
+    if (json_object_object_get_ex(root, "syncIntervalSec", &iv) &&
+        json_object_is_type(iv, json_type_int))
+        interval = json_object_get_int(iv);
+    if (interval < NTP_MIN_INTERVAL || interval > NTP_MAX_INTERVAL) {
+        json_object_put(root);
+        reply_json_error(conn, 400, "syncIntervalSec out of range (16..8192)");
+        return 400;
+    }
+
+    /* ---- persist ---- */
+    (void)mkdir("/etc/plc", 0755);
+    FILE *f = fopen(MINIPLC_NTP_CFG, "w");
+    if (!f) {
+        json_object_put(root);
+        reply_json_error(conn, 500, "cannot write config");
+        return 500;
+    }
+    const char *js = json_object_to_json_string_ext(root, JSON_C_TO_STRING_PRETTY);
+    fputs(js, f);
+    fputc('\n', f);
+    fclose(f);
+
+    /* ---- apply ---- */
+    ntp_apply(root);
+    json_object_put(root);
+
+    send_empty(conn, 204);
+    return 204;
+}
+
+static int handle_ntp(struct mg_connection *conn, void *cbdata)
+{
+    (void)cbdata;
+    if (handle_options(conn))
+        return 204;
+    const struct mg_request_info *ri = mg_get_request_info(conn);
+    if (!strcmp(ri->request_method, "GET"))
+        return handle_ntp_get(conn, cbdata);
+    if (!strcmp(ri->request_method, "POST"))
+        return handle_ntp_post(conn, cbdata);
+    reply_json_error(conn, 405, "method not allowed");
+    return 405;
+}
+
+/* Grab a line from `chronyc tracking` whose key matches; returns the text
+ * after the ':' (trimmed) into out, or an empty string. */
+static void chronyc_field(const char *text, const char *key, char *out, size_t out_sz)
+{
+    out[0] = 0;
+    const char *p = strstr(text, key);
+    if (!p) return;
+    p = strchr(p, ':');
+    if (!p) return;
+    p++;
+    while (*p == ' ' || *p == '\t') p++;
+    size_t i = 0;
+    while (*p && *p != '\n' && *p != '\r' && i + 1 < out_sz)
+        out[i++] = *p++;
+    while (i > 0 && (out[i - 1] == ' ' || out[i - 1] == '\t')) i--;
+    out[i] = 0;
+}
+
+static int handle_ntp_status(struct mg_connection *conn, void *cbdata)
+{
+    (void)cbdata;
+    if (handle_options(conn))
+        return 204;
+    const struct mg_request_info *ri = mg_get_request_info(conn);
+    if (strcmp(ri->request_method, "GET") != 0) {
+        reply_json_error(conn, 405, "method not allowed");
+        return 405;
+    }
+
+    int synchronized = 0, stratum = 0;
+    double offsetSec = 0.0;
+    long lastSyncSec = 0;
+    char server[128] = "";
+
+    char text[4096];
+    size_t total = 0;
+    FILE *p = popen("chronyc -n tracking 2>/dev/null", "r");
+    if (p) {
+        size_t n;
+        while (total + 1 < sizeof(text) &&
+               (n = fread(text + total, 1, sizeof(text) - 1 - total, p)) > 0)
+            total += n;
+        pclose(p);
+    }
+    text[total] = 0;
+
+    if (total > 0) {
+        char field[256];
+
+        /* "Reference ID    : C0248F82 (time.example.com)" --- prefer the
+         * parenthesised name, else the raw ref id. "00000000" means unsync. */
+        chronyc_field(text, "Reference ID", field, sizeof(field));
+        const char *lp = strchr(field, '(');
+        if (lp) {
+            lp++;
+            size_t i = 0;
+            while (lp[i] && lp[i] != ')' && i + 1 < sizeof(server)) { server[i] = lp[i]; i++; }
+            server[i] = 0;
+        } else {
+            snprintf(server, sizeof(server), "%s", field);
+        }
+        int refid_unset = (strncmp(field, "00000000", 8) == 0);
+
+        chronyc_field(text, "Stratum", field, sizeof(field));
+        stratum = atoi(field);
+
+        /* "Last offset     : +0.000001234 seconds" */
+        chronyc_field(text, "Last offset", field, sizeof(field));
+        offsetSec = atof(field);
+
+        /* "Ref time (UTC)  : Fri Feb 03 12:00:00 2023" -> epoch */
+        chronyc_field(text, "Ref time", field, sizeof(field));
+        struct tm tm;
+        memset(&tm, 0, sizeof(tm));
+        if (strptime(field, "%a %b %d %H:%M:%S %Y", &tm))
+            lastSyncSec = (long)timegm(&tm);
+
+        /* "Leap status     : Normal" and a sane stratum => synchronised. */
+        chronyc_field(text, "Leap status", field, sizeof(field));
+        synchronized = !refid_unset && stratum >= 1 && stratum <= 15 &&
+                       strncmp(field, "Normal", 6) == 0;
+    }
+
+    json_object *o = json_object_new_object();
+    json_object_object_add(o, "synchronized", json_object_new_boolean(synchronized));
+    json_object_object_add(o, "server",       json_object_new_string(server));
+    json_object_object_add(o, "stratum",      json_object_new_int(stratum));
+    json_object_object_add(o, "offsetSec",    json_object_new_double(offsetSec));
+    json_object_object_add(o, "lastSyncSec",  json_object_new_int64((int64_t)lastSyncSec));
+    reply_json_obj(conn, 200, o);
+    return 200;
+}
+
+static int handle_ntp_sync(struct mg_connection *conn, void *cbdata)
+{
+    (void)cbdata;
+    if (handle_options(conn))
+        return 204;
+    const struct mg_request_info *ri = mg_get_request_info(conn);
+    if (strcmp(ri->request_method, "POST") != 0) {
+        reply_json_error(conn, 405, "method not allowed");
+        return 405;
+    }
+    /* Force an immediate correction. -a also asks the sources for a refresh. */
+    (void)system("chronyc makestep >/dev/null 2>&1");
+    send_empty(conn, 204);
+    return 204;
 }
 
 static int handle_config_get(struct mg_connection *conn, void *cbdata)
@@ -668,7 +1433,7 @@ static int handle_hmi_reload(struct mg_connection *conn, void *cbdata)
     (void)cbdata;
     if (handle_options(conn))
         return 204;
-    (void)system("systemctl try-restart miniplc-hmi.service 2>/dev/null");
+    restart_hmi();
     send_empty(conn, 204);
     return 204;
 }
@@ -756,13 +1521,9 @@ typedef struct {
 } mdcu_range_desc_t;
 
 static const mdcu_range_desc_t k_ranges[] = {
-    { "system",    MDCU_RNG_SYS_BASE,     MDCU_RNG_SYS_LEN,     "hmi/firmware" },
-    { "local_io",  MDCU_RNG_LOCALIO_BASE, MDCU_RNG_LOCALIO_LEN, "firmware" },
-    { "modbus",    MDCU_RNG_MODBUS_BASE,  MDCU_RNG_MODBUS_LEN,  "modbus_poller" },
-    { "dlms",      MDCU_RNG_DLMS_BASE,    MDCU_RNG_DLMS_LEN,    "dlms_poller" },
-    { "ladder",    MDCU_RNG_LADDER_BASE,  MDCU_RNG_LADDER_LEN,  "ladder_vm" },
-    { "mqtt",      MDCU_RNG_MQTT_BASE,    MDCU_RNG_MQTT_LEN,    "mqtt" },
-    { "retentive", MDCU_RNG_RETENT_BASE,  MDCU_RNG_RETENT_LEN,  "retentive" },
+    { "S_system",  MDCU_RNG_S_BASE, MDCU_RNG_S_LEN, "hmi/firmware" },
+    { "I_local_io", MDCU_RNG_I_BASE, MDCU_RNG_I_LEN, "firmware" },
+    { "R_general", MDCU_RNG_R_BASE, MDCU_RNG_R_LEN, "any" },
 };
 
 /* GET /api/regmap
@@ -835,6 +1596,13 @@ struct mg_context *rest_api_start(DeviceConfig *cfg)
     mg_set_request_handler(ctx, "/api/project/upload", handle_project_upload, NULL);
     mg_set_request_handler(ctx, "/api/project/apply", handle_project_apply, NULL);
     mg_set_request_handler(ctx, "/api/config", handle_config, NULL);
+    /* More-specific than /api/config; civetweb routes by longest matching prefix. */
+    mg_set_request_handler(ctx, "/api/config/modbus/master/status", handle_modbus_master_status, NULL);
+    mg_set_request_handler(ctx, "/api/config/modbus/master", handle_modbus_master, NULL);
+    /* NTP: register more-specific status/sync before the bare config route. */
+    mg_set_request_handler(ctx, "/api/config/ntp/status", handle_ntp_status, NULL);
+    mg_set_request_handler(ctx, "/api/config/ntp/sync", handle_ntp_sync, NULL);
+    mg_set_request_handler(ctx, "/api/config/ntp", handle_ntp, NULL);
     mg_set_request_handler(ctx, "/api/plugins", handle_plugins_tree, NULL);
     mg_set_request_handler(ctx, "/api/system/version", handle_system_version, NULL);
     mg_set_request_handler(ctx, "/api/system/time", handle_system_time, NULL);

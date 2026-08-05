@@ -22,4 +22,6 @@ RDEPENDS:${PN} = "\
     init-ifupdown \
     dhcpcd \
     iproute2 \
+    chrony \
+    chronyc \
 "

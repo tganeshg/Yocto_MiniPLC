@@ -4,7 +4,7 @@ accessors (bit, u8/i8, u16/i16, u32/i32, u64/i64, f32, f64). Used by \
 miniplc-hmi, plc-firmware, and protocol pollers as the single source of truth."
 LICENSE = "MIT"
 LIC_FILES_CHKSUM = "file://${COMMON_LICENSE_DIR}/MIT;md5=0835ade698e0bcf8506ecda2f7b4f302"
-PR = "r1"
+PR = "r2"
 
 SRC_URI = "file://Makefile \
            file://mdcu_pool.c \

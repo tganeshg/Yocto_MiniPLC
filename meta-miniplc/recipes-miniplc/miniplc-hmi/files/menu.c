@@ -964,6 +964,31 @@ static void tabview_event_cb(lv_event_t *e)
 /*****************************
  *      DYNAMIC UPDATES
  *****************************/
+
+/* Mirror system metrics into the SYS range of the pool. Called every poll
+ * cycle from menu_loop() regardless of which HMI tab is active, so REST/web
+ * consumers always see a live clock, uptime and heartbeat --- in particular
+ * the web Device Clock must track the wall clock after NTP steps it, even
+ * when the display is parked on a non-Overview screen. */
+static void sys_pool_update(void)
+{
+    if (!mdcu_pool_is_open())
+        return;
+
+    float t = 0.0f;
+    if (read_cpu_temperature_c(&t) == 0)
+        mdcu_set_i32(MDCU_SYS_CPU_TEMP_MILLIC, (int32_t)(t * 1000.0f));
+
+    struct sysinfo si;
+    if (sysinfo(&si) == 0)
+        mdcu_set_u32(MDCU_SYS_UPTIME_SEC, (uint32_t)si.uptime);
+
+    mdcu_set_u32(MDCU_SYS_EPOCH, (uint32_t)time(NULL));
+    /* Heartbeat counter --- visible proof in xxd that the pool is live. */
+    mdcu_set_u16(MDCU_SYS_HEARTBEAT,
+                 (uint16_t)(mdcu_get_u16(MDCU_SYS_HEARTBEAT) + 1U));
+}
+
 static void overview_update(void)
 {
     char buf[64];
@@ -980,17 +1005,6 @@ static void overview_update(void)
         set_gauge(&ov_g_temp, pct, buf, c);
     } else {
         set_gauge(&ov_g_temp, 0, "N/A", COL_LED_OFF);
-    }
-
-    /* Mirror system metrics into the SYS range of the pool so every other
-     * consumer (REST API, future ladder code, web UI) reads the same values. */
-    if (mdcu_pool_is_open()) {
-        if (have_temp)
-            mdcu_set_i32(MDCU_SYS_CPU_TEMP_MILLIC, (int32_t)(t * 1000.0f));
-        mdcu_set_u32(MDCU_SYS_EPOCH, (uint32_t)time(NULL));
-        /* Heartbeat counter — visible proof in xxd that the pool is live. */
-        mdcu_set_u16(MDCU_SYS_HEARTBEAT,
-                     (uint16_t)(mdcu_get_u16(MDCU_SYS_HEARTBEAT) + 1U));
     }
 
     /* ---- CPU load + memory gauges, device-card uptime ---- */
@@ -1019,9 +1033,6 @@ static void overview_update(void)
                      DEV_MODEL, DEV_FW, DEV_UI, DEV_SERIAL, buf);
             lv_label_set_text(ov_dev_vals, v);
         }
-
-        if (mdcu_pool_is_open())
-            mdcu_set_u32(MDCU_SYS_UPTIME_SEC, (uint32_t)si.uptime);
     }
 
     /* ---- Network / uplink — 4-row key/value list + status LED ----
@@ -1071,48 +1082,56 @@ static void overview_update(void)
 
 static void protocols_update(void)
 {
-    modbus_config_t cfg;
-    if (mb_get_config(&cfg) != 0) return;
+    mb_conn_t conn;
+    if (mb_get_conn(&conn) != 0) return;
+
+    char buf[96];
 
     /* Status */
-    if (mb_is_connected() && cfg.enabled) {
+    if (mb_is_connected() && conn.enabled) {
         set_tile_value(&pr_status, "Connected");
         set_tile_led(&pr_status, COL_LED_GREEN);
-    } else if (cfg.enabled) {
+    } else if (conn.enabled) {
         set_tile_value(&pr_status, "Connecting");
         set_tile_led(&pr_status, COL_LED_YELLOW);
-        mb_connect(&cfg);
     } else {
         set_tile_value(&pr_status, "Disabled");
         set_tile_led(&pr_status, COL_LED_OFF);
     }
 
     /* Target */
-    char buf[80];
-    snprintf(buf, sizeof(buf), "%s:%u", cfg.ip_address, cfg.port);
+    if (conn.ip_address[0])
+        snprintf(buf, sizeof(buf), "%s:%u", conn.ip_address, conn.port);
+    else
+        snprintf(buf, sizeof(buf), "(no host)");
     set_tile_value(&pr_target, buf);
-    snprintf(buf, sizeof(buf), "slave %u  regs %u@%u",
-             cfg.slave_id, cfg.num_registers, cfg.start_address);
-    set_tile_subtitle(&pr_target, buf);
+    {
+        int nr = mb_read_count();
+        snprintf(buf, sizeof(buf), "%d read%s  poll %ums",
+                 nr, nr == 1 ? "" : "s", (unsigned)conn.poll_ms);
+        set_tile_subtitle(&pr_target, buf);
+    }
 
-    /* Poll registers */
-    if (cfg.enabled && mb_is_connected()) {
-        uint16_t regs[MODBUS_MAX_REGISTERS];
-        if (mb_read_registers(cfg.start_address, cfg.num_registers, regs) == 0) {
-            int n = cfg.num_registers > 4 ? 4 : cfg.num_registers;
-            char tmp[80] = {0};
-            for (int i = 0; i < n; i++) {
-                char r[24];
-                snprintf(r, sizeof(r), "%s%u", i ? " " : "", regs[i]);
-                strncat(tmp, r, sizeof(tmp) - strlen(tmp) - 1);
+    /* First read entry preview: name + first pool word (mirrored by poller). */
+    {
+        mb_read_t e;
+        int shown = 0;
+        for (int i = 0; i < mb_read_count(); i++) {
+            if (mb_get_read(i, &e) == 0 && e.enabled) {
+                uint16_t v = mdcu_pool_is_open() ? mdcu_get_u16(e.pool_address) : 0;
+                snprintf(buf, sizeof(buf), "%s = %u", e.name[0] ? e.name : "read", v);
+                set_tile_value(&pr_regs, buf);
+                snprintf(buf, sizeof(buf), "%s @P%u", mb_fn_label(e.fn), e.pool_address);
+                set_tile_subtitle(&pr_regs, buf);
+                set_tile_led(&pr_regs, mb_is_connected() ? COL_LED_GREEN : COL_LED_OFF);
+                shown = 1;
+                break;
             }
-            set_tile_value(&pr_regs, tmp);
-            snprintf(buf, sizeof(buf), "R%u..R%u",
-                     cfg.start_address, cfg.start_address + n - 1);
-            set_tile_subtitle(&pr_regs, buf);
-            set_tile_led(&pr_regs, COL_LED_GREEN);
-        } else {
-            set_tile_led(&pr_regs, COL_LED_RED);
+        }
+        if (!shown) {
+            set_tile_value(&pr_regs, "-");
+            set_tile_subtitle(&pr_regs, "no enabled reads");
+            set_tile_led(&pr_regs, COL_LED_OFF);
         }
     }
 
@@ -1527,6 +1546,13 @@ void menu_loop(void)
 
         uint32_t now = (uint32_t)time(NULL);
         if ((now - modbus_last_poll_time) >= (MODBUS_POLL_INTERVAL_MS / 1000)) {
+            /* Poll the Modbus master continuously so the pool stays fresh for
+             * every consumer, independent of which screen is visible. */
+            mb_poll_all();
+            /* Keep the SYS pool mirror (clock, uptime, heartbeat) fresh for
+             * REST/web consumers on every tab, not just Overview. */
+            sys_pool_update();
+            /* Refresh only the on-screen widgets for the active view. */
             switch (mmInst.current_mmId) {
                 case mm_overview_id:  overview_update();  break;
                 case mm_protocols_id: protocols_update(); break;
@@ -1636,19 +1662,13 @@ void menu_create(void)
 
     mb_init();
     {
-        modbus_config_t cfg;
-        if (mb_get_config(&cfg) == 0 && cfg.enabled) {
-            fprintf(stderr, "[MODBUS] auto-connect -> %s:%u slave=%u\n",
-                    cfg.ip_address, cfg.port, cfg.slave_id);
-            if (mb_connect(&cfg) == 0) {
-                uint16_t regs[MODBUS_MAX_REGISTERS];
-                if (mb_read_registers(cfg.start_address, cfg.num_registers, regs) == 0) {
-                    fprintf(stderr, "[MODBUS] self-test OK:");
-                    for (uint16_t i = 0; i < cfg.num_registers && i < 10; i++)
-                        fprintf(stderr, " R%u=%u", cfg.start_address + i, regs[i]);
-                    fprintf(stderr, "\n");
-                }
-            }
+        mb_conn_t conn;
+        if (mb_get_conn(&conn) == 0 && conn.enabled) {
+            fprintf(stderr, "[MODBUS] auto-connect -> %s:%u (%d reads)\n",
+                    conn.ip_address, conn.port, mb_read_count());
+            /* Kick a first poll so the pool is populated before the UI paints;
+             * subsequent polls run from menu_loop() on the poll interval. */
+            mb_poll_all();
         }
     }
 

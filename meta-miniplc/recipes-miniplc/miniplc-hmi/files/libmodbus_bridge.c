@@ -12,6 +12,11 @@ void *lmb_new_tcp(const char *ip_address, int port)
     return (void *)modbus_new_tcp(ip_address, port);
 }
 
+void *lmb_new_rtu(const char *device, int baud, char parity, int data_bits, int stop_bits)
+{
+    return (void *)modbus_new_rtu(device, baud, parity, data_bits, stop_bits);
+}
+
 int lmb_set_slave(void *ctx, int slave)
 {
     return modbus_set_slave((modbus_t *)ctx, slave);
@@ -40,6 +45,21 @@ void lmb_free(void *ctx)
 int lmb_read_registers(void *ctx, int addr, int nb, uint16_t *dest)
 {
     return modbus_read_registers((modbus_t *)ctx, addr, nb, dest);
+}
+
+int lmb_read_input_registers(void *ctx, int addr, int nb, uint16_t *dest)
+{
+    return modbus_read_input_registers((modbus_t *)ctx, addr, nb, dest);
+}
+
+int lmb_read_bits(void *ctx, int addr, int nb, uint8_t *dest)
+{
+    return modbus_read_bits((modbus_t *)ctx, addr, nb, dest);
+}
+
+int lmb_read_input_bits(void *ctx, int addr, int nb, uint8_t *dest)
+{
+    return modbus_read_input_bits((modbus_t *)ctx, addr, nb, dest);
 }
 
 const char *lmb_strerror(int errnum)
