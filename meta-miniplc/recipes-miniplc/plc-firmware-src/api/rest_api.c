@@ -17,6 +17,7 @@
 #include <mdcu_pool.h>
 #include <mdcu_regmap.h>
 
+#include <dirent.h>
 #include <errno.h>
 #include <stdint.h>
 #include <fcntl.h>
@@ -40,6 +41,10 @@ static int handle_modbus_master(struct mg_connection *conn, void *cbdata);
 static int handle_modbus_master_get(struct mg_connection *conn, void *cbdata);
 static int handle_modbus_master_post(struct mg_connection *conn, void *cbdata);
 static int handle_modbus_master_status(struct mg_connection *conn, void *cbdata);
+static int handle_dlms_master(struct mg_connection *conn, void *cbdata);
+static int handle_dlms_master_status(struct mg_connection *conn, void *cbdata);
+static int handle_timezone(struct mg_connection *conn, void *cbdata);
+static int handle_timezone_zones(struct mg_connection *conn, void *cbdata);
 static int handle_ntp(struct mg_connection *conn, void *cbdata);
 static int handle_ntp_status(struct mg_connection *conn, void *cbdata);
 static int handle_ntp_sync(struct mg_connection *conn, void *cbdata);
@@ -102,6 +107,19 @@ static void restart_hmi(void)
         (void)system("/etc/init.d/miniplc-hmi restart >/dev/null 2>&1");
     else
         (void)system("systemctl try-restart miniplc-hmi.service 2>/dev/null");
+}
+
+/* Restart an arbitrary sysvinit service (or its systemd unit) so it reloads its
+ * on-disk config. `svc` must be a fixed internal name, never request input. */
+static void restart_service(const char *svc)
+{
+    char path[128], cmd[192];
+    snprintf(path, sizeof(path), "/etc/init.d/%s", svc);
+    if (access(path, X_OK) == 0)
+        snprintf(cmd, sizeof(cmd), "/etc/init.d/%s restart >/dev/null 2>&1", svc);
+    else
+        snprintf(cmd, sizeof(cmd), "systemctl try-restart %s.service 2>/dev/null", svc);
+    (void)system(cmd);
 }
 
 static int miniplc_save_post_body(struct mg_connection *conn, const char *path)
@@ -855,6 +873,534 @@ static int handle_modbus_master_status(struct mg_connection *conn, void *cbdata)
     return 200;
 }
 
+/* ===== DLMS/COSEM master (client) config ============================== */
+/*
+ * Same split as the Modbus master: this process (firmware) owns the JSON
+ * document and validates it; the HMI process runs the poller, reads the file
+ * on start (dlms_master_config.c) and publishes live counters into the SYS
+ * pool slots MDCU_SYS_DLM_*, which the status endpoint serves.
+ *
+ * GET never returns the LOW-auth password (only "passwordSet"). On POST an
+ * empty/missing password keeps the stored one, so the UI can save other
+ * changes without re-typing it.
+ */
+#define DLM_DEF_PORT    4059
+#define DLM_DEF_POLLMS  2000
+#define DLM_MAX_READS   32
+
+static int dlm_obis_ok(const char *s)
+{
+    unsigned v[6];
+    int used = 0;
+    if (!s || sscanf(s, "%u.%u.%u.%u.%u.%u%n", &v[0], &v[1], &v[2], &v[3],
+                     &v[4], &v[5], &used) != 6 || s[used] != '\0')
+        return 0;
+    for (int i = 0; i < 6; i++)
+        if (v[i] > 255) return 0;
+    return 1;
+}
+
+/* Pool footprint of a dataType in 16-bit registers, 0 if unknown. */
+static int dlm_dtype_words(const char *dt)
+{
+    if (!dt) return 0;
+    if (!strcmp(dt, "uint16") || !strcmp(dt, "int16")) return 1;
+    if (!strcmp(dt, "uint32") || !strcmp(dt, "int32") || !strcmp(dt, "float32")) return 2;
+    if (!strcmp(dt, "uint64") || !strcmp(dt, "int64") || !strcmp(dt, "float64")) return 4;
+    return 0;
+}
+
+/* Printable ASCII only, 0 < len <= maxlen (or len == 0 when allow_empty). */
+static int dlm_text_ok(const char *s, size_t maxlen, int allow_empty)
+{
+    size_t n = s ? strlen(s) : 0;
+    if (n > maxlen || (n == 0 && !allow_empty)) return 0;
+    for (size_t i = 0; i < n; i++)
+        if ((unsigned char)s[i] < 0x20 || (unsigned char)s[i] > 0x7E) return 0;
+    return 1;
+}
+
+/* Load the on-disk document (or NULL if absent/invalid). Caller json_object_put()s. */
+static struct json_object *dlm_load_doc(void)
+{
+    struct json_object *root = NULL;
+    FILE *f = fopen(MINIPLC_DLMS_MASTER_CFG, "r");
+    if (!f) return NULL;
+    fseek(f, 0, SEEK_END);
+    long sz = ftell(f);
+    if (sz > 0 && sz < 256 * 1024) {
+        fseek(f, 0, SEEK_SET);
+        char *buf = (char *)malloc((size_t)sz + 1);
+        if (buf) {
+            size_t rd = fread(buf, 1, (size_t)sz, f);
+            buf[rd] = 0;
+            root = json_tokener_parse(buf);
+            free(buf);
+        }
+    }
+    fclose(f);
+    if (root && !json_object_is_type(root, json_type_object)) {
+        json_object_put(root);
+        root = NULL;
+    }
+    return root;
+}
+
+static struct json_object *dlm_default_doc(void)
+{
+    struct json_object *root = json_object_new_object();
+    struct json_object *c = json_object_new_object();
+    json_object_object_add(c, "enabled",       json_object_new_boolean(0));
+    json_object_object_add(c, "ip",            json_object_new_string(""));
+    json_object_object_add(c, "port",          json_object_new_int(DLM_DEF_PORT));
+    json_object_object_add(c, "clientAddress", json_object_new_int(16));
+    json_object_object_add(c, "serverAddress", json_object_new_int(1));
+    json_object_object_add(c, "authentication", json_object_new_string("none"));
+    json_object_object_add(c, "pollMs",        json_object_new_int(DLM_DEF_POLLMS));
+    json_object_object_add(root, "connection", c);
+    json_object_object_add(root, "reads", json_object_new_array());
+    return root;
+}
+
+static int handle_dlms_master_get(struct mg_connection *conn)
+{
+    struct json_object *root = dlm_load_doc();
+    if (!root) root = dlm_default_doc();
+
+    /* Never leak the password; tell the UI whether one is stored. */
+    struct json_object *c = NULL;
+    if (json_object_object_get_ex(root, "connection", &c) &&
+        json_object_is_type(c, json_type_object)) {
+        struct json_object *pw = NULL;
+        int set = json_object_object_get_ex(c, "password", &pw) &&
+                  json_object_is_type(pw, json_type_string) &&
+                  json_object_get_string_len(pw) > 0;
+        json_object_object_del(c, "password");
+        json_object_object_add(c, "passwordSet", json_object_new_boolean(set));
+    }
+    reply_json_obj(conn, 200, root);
+    return 200;
+}
+
+/* Validate + normalise one read into a fresh object (only known keys).
+ * Returns NULL with *err set on failure. */
+static struct json_object *dlm_read_norm(struct json_object *e, const char **err)
+{
+    struct json_object *j = NULL;
+    const char *name = "", *obis = NULL, *otype = "register", *dt = NULL, *unit = "";
+
+    if (!json_object_is_type(e, json_type_object)) { *err = "read entry not an object"; return NULL; }
+    (void)mbm_str_field(e, "name", &name);
+    (void)mbm_str_field(e, "objectType", &otype);
+    (void)mbm_str_field(e, "unit", &unit);
+    if (!mbm_str_field(e, "obis", &obis) || !dlm_obis_ok(obis)) { *err = "read.obis invalid (expect a.b.c.d.e.f, each 0-255)"; return NULL; }
+    if (!mbm_str_field(e, "dataType", &dt) || dlm_dtype_words(dt) == 0) { *err = "read.dataType invalid (uint16|int16|uint32|int32|uint64|int64|float32|float64)"; return NULL; }
+    if (strcmp(otype, "register") && strcmp(otype, "data")) { *err = "read.objectType invalid (register|data)"; return NULL; }
+    if (!dlm_text_ok(name, 39, 1)) { *err = "read.name invalid (printable ASCII, max 39 chars)"; return NULL; }
+    if (!dlm_text_ok(unit, 7, 1))  { *err = "read.unit invalid (printable ASCII, max 7 chars)"; return NULL; }
+
+    int attr = 2, pool = 0, enabled = 1;
+    double mult = 1.0;
+    if (json_object_object_get_ex(e, "attribute", &j))   attr = json_object_get_int(j);
+    if (json_object_object_get_ex(e, "poolAddress", &j)) pool = json_object_get_int(j);
+    if (json_object_object_get_ex(e, "enabled", &j))     enabled = json_object_get_boolean(j) ? 1 : 0;
+    if (json_object_object_get_ex(e, "multiplier", &j))  mult = json_object_get_double(j);
+    if (attr < 1 || attr > 20) { *err = "read.attribute out of range (1-20)"; return NULL; }
+    if (!(mult == mult) || mult > 1e12 || mult < -1e12) { *err = "read.multiplier invalid"; return NULL; }
+
+    long words = dlm_dtype_words(dt);
+    long base = (long)MDCU_RNG_R_BASE, end = base + (long)MDCU_RNG_R_LEN - 1;
+    if (pool < base || pool + words - 1 > end) { *err = "read.poolAddress footprint out of R (general) range"; return NULL; }
+
+    struct json_object *o = json_object_new_object();
+    json_object_object_add(o, "name",        json_object_new_string(name));
+    json_object_object_add(o, "enabled",     json_object_new_boolean(enabled));
+    json_object_object_add(o, "obis",        json_object_new_string(obis));
+    json_object_object_add(o, "objectType",  json_object_new_string(otype));
+    json_object_object_add(o, "attribute",   json_object_new_int(attr));
+    json_object_object_add(o, "dataType",    json_object_new_string(dt));
+    json_object_object_add(o, "multiplier",  json_object_new_double(mult));
+    json_object_object_add(o, "unit",        json_object_new_string(unit));
+    json_object_object_add(o, "poolAddress", json_object_new_int(pool));
+    return o;
+}
+
+static int handle_dlms_master_post(struct mg_connection *conn)
+{
+    long long cl = mg_get_request_info(conn)->content_length;
+    if (cl <= 0 || cl > 256 * 1024) { reply_json_error(conn, 400, "bad content length"); return 400; }
+    char *buf = (char *)malloc((size_t)cl + 1);
+    if (!buf) { reply_json_error(conn, 500, "alloc"); return 500; }
+    long long got = 0;
+    while (got < cl) {
+        int n = mg_read(conn, buf + got, (size_t)(cl - got));
+        if (n <= 0) break;
+        got += n;
+    }
+    buf[got] = 0;
+    struct json_object *root = json_tokener_parse(buf);
+    free(buf);
+    if (!root || !json_object_is_type(root, json_type_object)) {
+        if (root) json_object_put(root);
+        reply_json_error(conn, 400, "invalid json");
+        return 400;
+    }
+
+#define DLM_FAIL(msg) do { json_object_put(root); reply_json_error(conn, 400, (msg)); return 400; } while (0)
+
+    /* ---- connection ---- */
+    struct json_object *c = NULL, *j = NULL;
+    if (!json_object_object_get_ex(root, "connection", &c) ||
+        !json_object_is_type(c, json_type_object))
+        DLM_FAIL("missing connection block");
+
+    const char *ip = "", *auth = "none", *pw = "";
+    (void)mbm_str_field(c, "ip", &ip);
+    (void)mbm_str_field(c, "authentication", &auth);
+    (void)mbm_str_field(c, "password", &pw);
+    int port = DLM_DEF_PORT, client = 16, server = 1, pollMs = DLM_DEF_POLLMS, enabled = 0;
+    if (json_object_object_get_ex(c, "port", &j))          port   = json_object_get_int(j);
+    if (json_object_object_get_ex(c, "clientAddress", &j)) client = json_object_get_int(j);
+    if (json_object_object_get_ex(c, "serverAddress", &j)) server = json_object_get_int(j);
+    if (json_object_object_get_ex(c, "pollMs", &j))        pollMs = json_object_get_int(j);
+    if (json_object_object_get_ex(c, "enabled", &j))       enabled = json_object_get_boolean(j) ? 1 : 0;
+
+    if (!mbm_host_ok(ip))                    DLM_FAIL("connection.ip invalid");
+    if (port < 1 || port > 65535)            DLM_FAIL("connection.port out of range (1-65535)");
+    if (client < 1 || client > 65535)        DLM_FAIL("connection.clientAddress out of range (1-65535)");
+    if (server < 1 || server > 65535)        DLM_FAIL("connection.serverAddress out of range (1-65535)");
+    if (pollMs < 200 || pollMs > 3600000)    DLM_FAIL("connection.pollMs out of range (200-3600000)");
+    if (strcmp(auth, "none") && strcmp(auth, "low")) DLM_FAIL("connection.authentication invalid (none|low)");
+
+    /* Password: only meaningful for LOW. Empty/missing keeps the stored one. */
+    char keep_pw[64] = "";
+    if (!strcmp(auth, "low")) {
+        if (pw[0] == '\0') {
+            struct json_object *old = dlm_load_doc(), *oc = NULL, *opw = NULL;
+            if (old && json_object_object_get_ex(old, "connection", &oc) &&
+                json_object_is_type(oc, json_type_object) &&
+                json_object_object_get_ex(oc, "password", &opw) &&
+                json_object_is_type(opw, json_type_string))
+                snprintf(keep_pw, sizeof(keep_pw), "%s", json_object_get_string(opw));
+            if (old) json_object_put(old);
+            if (keep_pw[0] == '\0') DLM_FAIL("connection.password required for LOW authentication");
+            pw = keep_pw;
+        }
+        if (!dlm_text_ok(pw, 31, 0)) DLM_FAIL("connection.password invalid (printable ASCII, max 31 chars)");
+    } else {
+        pw = "";
+    }
+
+    /* ---- reads ---- */
+    struct json_object *reads = NULL;
+    if (!json_object_object_get_ex(root, "reads", &reads) ||
+        !json_object_is_type(reads, json_type_array))
+        DLM_FAIL("missing reads array");
+    size_t nreads = json_object_array_length(reads);
+    if (nreads > DLM_MAX_READS) DLM_FAIL("too many read entries (max 32)");
+
+    struct json_object *out_reads = json_object_new_array();
+    for (size_t i = 0; i < nreads; i++) {
+        const char *err = "invalid read entry";
+        struct json_object *r = dlm_read_norm(json_object_array_get_idx(reads, i), &err);
+        if (!r) {
+            json_object_put(out_reads);
+            DLM_FAIL(err);
+        }
+        json_object_array_add(out_reads, r);
+    }
+
+    /* ---- persist the normalised document (mode 0600: holds the password) ---- */
+    struct json_object *doc = json_object_new_object();
+    struct json_object *oc = json_object_new_object();
+    json_object_object_add(oc, "enabled",        json_object_new_boolean(enabled));
+    json_object_object_add(oc, "ip",             json_object_new_string(ip));
+    json_object_object_add(oc, "port",           json_object_new_int(port));
+    json_object_object_add(oc, "clientAddress",  json_object_new_int(client));
+    json_object_object_add(oc, "serverAddress",  json_object_new_int(server));
+    json_object_object_add(oc, "authentication", json_object_new_string(auth));
+    if (!strcmp(auth, "low"))
+        json_object_object_add(oc, "password",   json_object_new_string(pw));
+    json_object_object_add(oc, "pollMs",         json_object_new_int(pollMs));
+    json_object_object_add(doc, "connection", oc);
+    json_object_object_add(doc, "reads", out_reads);
+#undef DLM_FAIL
+    json_object_put(root);   /* ip/auth/pw pointed into root: all copied by now */
+
+    (void)mkdir("/etc/plc", 0755);
+    int fd = open(MINIPLC_DLMS_MASTER_CFG, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    FILE *f = fd >= 0 ? fdopen(fd, "w") : NULL;
+    if (!f) {
+        if (fd >= 0) close(fd);
+        json_object_put(doc);
+        reply_json_error(conn, 500, "cannot write config");
+        return 500;
+    }
+    (void)fchmod(fd, 0600);
+    fputs(json_object_to_json_string_ext(doc, JSON_C_TO_STRING_PRETTY), f);
+    fputc('\n', f);
+    fclose(f);
+    json_object_put(doc);
+
+    /* Apply: restart the dlms-poller process so it reloads the new config.
+     * (The HMI needs no restart; its read-only view re-reads the file.) */
+    restart_service("dlms-poller");
+    send_empty(conn, 204);
+    return 204;
+}
+
+static int handle_dlms_master(struct mg_connection *conn, void *cbdata)
+{
+    (void)cbdata;
+    if (handle_options(conn))
+        return 204;
+    const struct mg_request_info *ri = mg_get_request_info(conn);
+    if (!strcmp(ri->request_method, "GET"))  return handle_dlms_master_get(conn);
+    if (!strcmp(ri->request_method, "POST")) return handle_dlms_master_post(conn);
+    reply_json_error(conn, 405, "method not allowed");
+    return 405;
+}
+
+static int handle_dlms_master_status(struct mg_connection *conn, void *cbdata)
+{
+    (void)cbdata;
+    if (handle_options(conn))
+        return 204;
+    if (strcmp(mg_get_request_info(conn)->request_method, "GET") != 0) {
+        reply_json_error(conn, 405, "method not allowed");
+        return 405;
+    }
+    uint16_t flags = 0;
+    uint32_t errs = 0, ok = 0, last = 0;
+    if (mdcu_pool_is_open()) {
+        flags = mdcu_get_u16(MDCU_SYS_DLM_FLAGS);
+        errs  = mdcu_get_u32(MDCU_SYS_DLM_ERRORS);
+        ok    = mdcu_get_u32(MDCU_SYS_DLM_SUCCESS);
+        last  = mdcu_get_u32(MDCU_SYS_DLM_LASTUPD_SEC);
+    }
+    json_object *o = json_object_new_object();
+    json_object_object_add(o, "connected",     json_object_new_boolean((flags & MDCU_SYS_DLM_FLAG_CONNECTED) != 0));
+    json_object_object_add(o, "enabled",       json_object_new_boolean((flags & MDCU_SYS_DLM_FLAG_ENABLED) != 0));
+    json_object_object_add(o, "errorCount",    json_object_new_int64((int64_t)errs));
+    json_object_object_add(o, "successCount",  json_object_new_int64((int64_t)ok));
+    json_object_object_add(o, "lastUpdateSec", json_object_new_int64((int64_t)last));
+    reply_json_obj(conn, 200, o);
+    return 200;
+}
+
+/* ===== Time zone ======================================================= */
+/*
+ * GET  /api/config/timezone        -> { timezone, available }
+ * GET  /api/config/timezone/zones  -> { zones: ["Africa/Abidjan", ...] }
+ * POST /api/config/timezone {timezone} -> 204
+ *
+ * The zone is applied the standard Linux way: /etc/localtime becomes a symlink
+ * to /usr/share/zoneinfo/<zone> (replaced atomically) and the name is kept in
+ * /etc/timezone. libc re-reads /etc/localtime, so the HMI's local-time clock
+ * follows without a restart. The kernel / pool epoch stay UTC.
+ *
+ * `available` is false when the tzdata packages are not installed; then the
+ * zone list is empty and POST is refused (nothing to point at).
+ */
+#define TZ_MAX_ZONES 900
+
+/* Zone name -> safe relative path. Letters, digits, _ + - and '/', no "..",
+ * no leading '/', and not inside the duplicate posix/ and right/ trees. */
+static int tz_name_syntax_ok(const char *s)
+{
+    size_t n = s ? strlen(s) : 0;
+    if (n == 0 || n > 64 || s[0] == '/' || strstr(s, "..")) return 0;
+    if (!strncmp(s, "posix/", 6) || !strncmp(s, "right/", 6)) return 0;
+    for (size_t i = 0; i < n; i++) {
+        char c = s[i];
+        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') ||
+              (c >= 'A' && c <= 'Z') || c == '_' || c == '+' || c == '-' || c == '/'))
+            return 0;
+    }
+    return 1;
+}
+
+/* Is `path` a real TZif file? */
+static int tz_is_tzif(const char *path)
+{
+    struct stat st;
+    if (stat(path, &st) != 0 || !S_ISREG(st.st_mode)) return 0;
+    FILE *f = fopen(path, "rb");
+    if (!f) return 0;
+    char magic[4] = {0};
+    size_t rd = fread(magic, 1, 4, f);
+    fclose(f);
+    return rd == 4 && !memcmp(magic, "TZif", 4);
+}
+
+static int tz_zone_exists(const char *name)
+{
+    char path[160];
+    if (!tz_name_syntax_ok(name)) return 0;
+    snprintf(path, sizeof(path), MINIPLC_ZONEINFO_DIR "/%s", name);
+    return tz_is_tzif(path);
+}
+
+static int tz_cmp(const void *a, const void *b)
+{
+    return strcmp(*(char *const *)a, *(char *const *)b);
+}
+
+/* Collect "Region/City" style names. Top-level legacy alias directories and
+ * single-word aliases (EST5EDT, GB, ...) are left out; "UTC" is kept. */
+static void tz_walk(const char *rel, char **out, int *n, int depth)
+{
+    static const char *skip_top[] = { "posix", "right", "US", "Brazil", "Canada", "Chile",
+                                      "Mexico", "Mideast", "SystemV", NULL };
+    char dir[200];
+    if (rel[0]) snprintf(dir, sizeof(dir), MINIPLC_ZONEINFO_DIR "/%s", rel);
+    else        snprintf(dir, sizeof(dir), "%s", MINIPLC_ZONEINFO_DIR);
+    DIR *d = opendir(dir);
+    if (!d) return;
+    struct dirent *e;
+    while ((e = readdir(d)) != NULL && *n < TZ_MAX_ZONES) {
+        const char *nm = e->d_name;
+        if (nm[0] == '.' || strchr(nm, '.')) continue;       /* ., .., zone.tab, tzdata.zi ... */
+        char child[128];
+        if (rel[0]) snprintf(child, sizeof(child), "%s/%s", rel, nm);
+        else        snprintf(child, sizeof(child), "%s", nm);
+
+        if (!rel[0]) {
+            int skip = 0;
+            for (int i = 0; skip_top[i]; i++) if (!strcmp(nm, skip_top[i])) skip = 1;
+            if (skip) continue;
+        }
+        char full[260];
+        snprintf(full, sizeof(full), MINIPLC_ZONEINFO_DIR "/%s", child);
+        struct stat st;
+        if (stat(full, &st) != 0) continue;
+        if (S_ISDIR(st.st_mode)) {
+            if (depth < 3) tz_walk(child, out, n, depth + 1);
+        } else if (S_ISREG(st.st_mode) && tz_is_tzif(full)) {
+            if (rel[0] || !strcmp(child, "UTC"))              /* need a Region/ prefix, or UTC */
+                out[(*n)++] = strdup(child);
+        }
+    }
+    closedir(d);
+}
+
+/* Current zone: /etc/timezone if valid, else the /etc/localtime link target,
+ * else UTC. */
+static void tz_current(char *out, size_t cap)
+{
+    FILE *f = fopen(MINIPLC_TIMEZONE_FILE, "r");
+    if (f) {
+        char line[96] = {0};
+        if (fgets(line, sizeof(line), f)) {
+            size_t n = strcspn(line, "\r\n");
+            line[n] = '\0';
+            if (tz_zone_exists(line)) { snprintf(out, cap, "%s", line); fclose(f); return; }
+        }
+        fclose(f);
+    }
+    char link[200];
+    ssize_t n = readlink(MINIPLC_LOCALTIME, link, sizeof(link) - 1);
+    if (n > 0) {
+        link[n] = '\0';
+        const char *pre = MINIPLC_ZONEINFO_DIR "/";
+        if (!strncmp(link, pre, strlen(pre)) && tz_zone_exists(link + strlen(pre))) {
+            snprintf(out, cap, "%s", link + strlen(pre));
+            return;
+        }
+    }
+    snprintf(out, cap, "UTC");
+}
+
+static int handle_timezone_zones(struct mg_connection *conn, void *cbdata)
+{
+    (void)cbdata;
+    if (handle_options(conn)) return 204;
+    if (strcmp(mg_get_request_info(conn)->request_method, "GET") != 0) {
+        reply_json_error(conn, 405, "method not allowed");
+        return 405;
+    }
+    char **names = (char **)calloc(TZ_MAX_ZONES, sizeof(char *));
+    int n = 0;
+    if (names) tz_walk("", names, &n, 0);
+    if (n > 1) qsort(names, (size_t)n, sizeof(char *), tz_cmp);
+
+    struct json_object *arr = json_object_new_array();
+    for (int i = 0; i < n; i++) {
+        json_object_array_add(arr, json_object_new_string(names[i]));
+        free(names[i]);
+    }
+    free(names);
+    struct json_object *o = json_object_new_object();
+    json_object_object_add(o, "zones", arr);
+    reply_json_obj(conn, 200, o);
+    return 200;
+}
+
+static int handle_timezone(struct mg_connection *conn, void *cbdata)
+{
+    (void)cbdata;
+    if (handle_options(conn)) return 204;
+    const struct mg_request_info *ri = mg_get_request_info(conn);
+
+    if (!strcmp(ri->request_method, "GET")) {
+        char cur[96];
+        tz_current(cur, sizeof(cur));
+        struct stat st;
+        int avail = stat(MINIPLC_ZONEINFO_DIR, &st) == 0 && S_ISDIR(st.st_mode);
+        struct json_object *o = json_object_new_object();
+        json_object_object_add(o, "timezone", json_object_new_string(cur));
+        json_object_object_add(o, "available", json_object_new_boolean(avail));
+        reply_json_obj(conn, 200, o);
+        return 200;
+    }
+
+    if (strcmp(ri->request_method, "POST") != 0) {
+        reply_json_error(conn, 405, "method not allowed");
+        return 405;
+    }
+    long long cl = ri->content_length;
+    if (cl <= 0 || cl > 1024) { reply_json_error(conn, 400, "bad content length"); return 400; }
+    char buf[1100];
+    long long got = 0;
+    while (got < cl) {
+        int n = mg_read(conn, buf + got, (size_t)(cl - got));
+        if (n <= 0) break;
+        got += n;
+    }
+    buf[got] = 0;
+    struct json_object *root = json_tokener_parse(buf);
+    const char *name = NULL;
+    if (!root || !mbm_str_field(root, "timezone", &name)) {
+        if (root) json_object_put(root);
+        reply_json_error(conn, 400, "missing timezone");
+        return 400;
+    }
+    char zone[80];
+    snprintf(zone, sizeof(zone), "%s", name);
+    json_object_put(root);
+
+    if (!tz_name_syntax_ok(zone)) { reply_json_error(conn, 400, "timezone name invalid"); return 400; }
+    if (!tz_zone_exists(zone)) {
+        reply_json_error(conn, 400, "unknown timezone (is the tzdata package installed?)");
+        return 400;
+    }
+
+    /* /etc/localtime -> zoneinfo/<zone>, replaced atomically. */
+    char target[160], tmp[] = MINIPLC_LOCALTIME ".new";
+    snprintf(target, sizeof(target), MINIPLC_ZONEINFO_DIR "/%s", zone);
+    (void)unlink(tmp);
+    if (symlink(target, tmp) != 0 || rename(tmp, MINIPLC_LOCALTIME) != 0) {
+        (void)unlink(tmp);
+        reply_json_error(conn, 500, "cannot update /etc/localtime");
+        return 500;
+    }
+    FILE *f = fopen(MINIPLC_TIMEZONE_FILE, "w");
+    if (f) { fprintf(f, "%s\n", zone); fclose(f); }
+
+    send_empty(conn, 204);
+    return 204;
+}
+
 /* ===== NTP (chrony) time synchronisation =============================== */
 /*
  * ntp.json (owned by firmware): { enabled, servers:[...], syncIntervalSec }.
@@ -1599,6 +2145,10 @@ struct mg_context *rest_api_start(DeviceConfig *cfg)
     /* More-specific than /api/config; civetweb routes by longest matching prefix. */
     mg_set_request_handler(ctx, "/api/config/modbus/master/status", handle_modbus_master_status, NULL);
     mg_set_request_handler(ctx, "/api/config/modbus/master", handle_modbus_master, NULL);
+    mg_set_request_handler(ctx, "/api/config/dlms/master/status", handle_dlms_master_status, NULL);
+    mg_set_request_handler(ctx, "/api/config/dlms/master", handle_dlms_master, NULL);
+    mg_set_request_handler(ctx, "/api/config/timezone/zones", handle_timezone_zones, NULL);
+    mg_set_request_handler(ctx, "/api/config/timezone", handle_timezone, NULL);
     /* NTP: register more-specific status/sync before the bare config route. */
     mg_set_request_handler(ctx, "/api/config/ntp/status", handle_ntp_status, NULL);
     mg_set_request_handler(ctx, "/api/config/ntp/sync", handle_ntp_sync, NULL);

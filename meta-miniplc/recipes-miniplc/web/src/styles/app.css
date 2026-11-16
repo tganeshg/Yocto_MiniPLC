@@ -310,6 +310,19 @@ body {
   color: var(--mdcu-text-muted);
 }
 
+/* Device clock (RTC) chip in the Overview header, top right. */
+.ov-clock {
+  display: inline-flex;
+  align-items: center;
+  font-size: 0.82rem;
+  color: var(--mdcu-text);
+  background: var(--mdcu-surface-2, rgba(127, 127, 127, 0.1));
+  border: 1px solid var(--mdcu-border, rgba(127, 127, 127, 0.2));
+  border-radius: 6px;
+  padding: 2px 8px;
+  white-space: nowrap;
+}
+
 .ov-hero {
   display: grid;
   grid-template-columns: 1.4fr 1fr 1fr 1fr;

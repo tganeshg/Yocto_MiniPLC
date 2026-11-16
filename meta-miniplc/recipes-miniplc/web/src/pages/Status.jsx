@@ -3,8 +3,10 @@
  *
  * Per the nav architecture (navModel.js): Configuration = what you set up,
  * Status = what's happening live. This page lists one section per configured
- * protocol. Today only Modbus Master is wired; the section framework is generic
- * so MQTT / PLC / OPC UA can drop in the same way later.
+ * protocol: Modbus Master and DLMS / COSEM Master are wired; the section
+ * framework is generic so MQTT / PLC / OPC UA can drop in the same way later.
+ * A protocol's tab (and its rows in the pool usage map) only appears once it
+ * has been configured --- see isModbusConfigured() / isDlmsConfigured().
  *
  * The Modbus section shows a health card (connection + poll counters) plus a
  * live-values table: every poll entry decoded from the shared register pool.
@@ -19,7 +21,9 @@
 
 import { useEffect, useState } from "react";
 import { getMasterConfig, getMasterStatus } from "../api/modbus.js";
+import { getDlmsConfig, getDlmsStatus, DT as DLMS_DT, decodeWords } from "../api/dlms.js";
 import { getRegs } from "../api/regs.js";
+import { isModbusConfigured, isDlmsConfigured } from "../domain/protocols.js";
 import { usePoll } from "../hooks/usePoll.js";
 
 // ---- pool register classes (mirrors mdcu_regmap.h) ------------------------
@@ -221,6 +225,20 @@ function entryWordsFromPool(read, regs) {
   return regs.values.slice(off, off + w);
 }
 
+// DLMS reads store 1/2/4 pool words by dataType (low word first).
+const dlmsWords = (r) => DLMS_DT[r.dataType]?.words ?? 0;
+function dlmsSpan(reads) {
+  let lo = Infinity, hi = -Infinity;
+  for (const r of reads) {
+    const w = dlmsWords(r);
+    if (w <= 0 || !r.enabled) continue;
+    lo = Math.min(lo, Number(r.poolAddress));
+    hi = Math.max(hi, Number(r.poolAddress) + w - 1);
+  }
+  if (!Number.isFinite(lo) || hi - lo + 1 > 500) return null;
+  return { start: lo, count: hi - lo + 1 };
+}
+
 // ---- Modbus master section -----------------------------------------------
 function ModbusMasterSection({ conn, status, reads, deviceEpoch }) {
   let badge = { state: "warn", text: "Disabled" };
@@ -308,6 +326,88 @@ function ModbusMasterSection({ conn, status, reads, deviceEpoch }) {
   );
 }
 
+// ---- DLMS / COSEM master section ------------------------------------------
+function DlmsMasterSection({ conn, status, reads, regs, deviceEpoch }) {
+  let badge = { state: "warn", text: "Disabled" };
+  if (status.connected) badge = { state: "ok", text: "Connected" };
+  else if (status.enabled) badge = { state: "err", text: "Disconnected" };
+
+  const total = (status.successCount ?? 0) + (status.errorCount ?? 0);
+  const rate = total > 0 ? ((status.successCount / total) * 100).toFixed(1) + "%" : "\u2014";
+  const fmt = (n) => (n == null ? "\u2014"
+    : Number(n).toLocaleString(undefined, { maximumFractionDigits: 6 }));
+
+  return (
+    <div className="mdcu-card mt-3">
+      <div className="d-flex align-items-center justify-content-between mb-3">
+        <div className="d-flex align-items-center gap-2">
+          <i className="bi bi-lightning-charge" />
+          <div className="mdcu-stat-label mb-0">DLMS / COSEM Master</div>
+          <span className="badge text-bg-secondary">TCP</span>
+        </div>
+        <div className="d-flex align-items-center gap-2">
+          <StatusBadge state={badge.state} text={badge.text} />
+          <span className="text-secondary small font-monospace">
+            {conn.ip}:{conn.port} · client {conn.clientAddress} / server {conn.serverAddress}
+          </span>
+        </div>
+      </div>
+
+      <div className="row g-2 mb-3">
+        {[
+          ["Successful", status.successCount ?? "\u2014"],
+          ["Failed", status.errorCount ?? "\u2014"],
+          ["Success rate", rate],
+          ["Last poll", relTime(status.lastUpdateSec, deviceEpoch)],
+        ].map(([k, v]) => (
+          <div className="col-6 col-md-3" key={k}>
+            <div className="border rounded p-2 h-100">
+              <div className="text-secondary small">{k}</div>
+              <div className="fw-semibold">{v}</div>
+            </div>
+          </div>
+        ))}
+      </div>
+
+      <div className="table-responsive">
+        <table className="table table-sm align-middle mb-0">
+          <thead>
+            <tr className="text-secondary small">
+              <th>Name</th><th>OBIS</th><th>Type</th>
+              <th className="text-end">Raw</th><th className="text-end">Value</th>
+              <th className="text-end">Pool</th>
+            </tr>
+          </thead>
+          <tbody>
+            {reads.map((r) => {
+              const w = dlmsWords(r);
+              const off = Number(r.poolAddress) - (regs?.start ?? 0);
+              const have = regs && r.enabled && w > 0 && off >= 0 && off + w <= regs.values.length;
+              const raw = have ? decodeWords(regs.values.slice(off, off + w), r.dataType) : null;
+              const poolCell = w > 1 ? `${r.poolAddress}\u2013${r.poolAddress + w - 1}` : `${r.poolAddress}`;
+              return (
+                <tr key={r.id} className={r.enabled ? "" : "opacity-50"}>
+                  <td className="fw-semibold">{r.name || <span className="text-secondary fst-italic">unnamed</span>}</td>
+                  <td className="font-monospace small">{r.obis}</td>
+                  <td className="small">{DLMS_DT[r.dataType]?.label}</td>
+                  <td className="text-end font-monospace small text-secondary">{raw == null ? "\u2014" : fmt(raw)}</td>
+                  <td className="text-end fw-semibold">
+                    {raw == null ? "\u2014" : <>{fmt(Number(raw) * r.multiplier)} <span className="text-secondary fw-normal small">{r.unit}</span></>}
+                  </td>
+                  <td className="text-end font-monospace small">{poolCell}</td>
+                </tr>
+              );
+            })}
+            {reads.length === 0 && (
+              <tr><td colSpan={6} className="text-center text-secondary small py-3">No readings configured.</td></tr>
+            )}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
+
 // ---- pool register usage --------------------------------------------------
 // System (S) telemetry the firmware/HMI always publishes. Static: these slots
 // are owned by the platform, not user-configurable.
@@ -316,14 +416,28 @@ const SYS_USAGE = [
   { start: 2,  end: 3,  who: "System", purpose: "Uptime" },
   { start: 4,  end: 5,  who: "System", purpose: "Wall-clock epoch (UTC)" },
   { start: 6,  end: 6,  who: "System", purpose: "Heartbeat" },
-  { start: 7,  end: 13, who: "System", purpose: "Modbus master status" },
 ];
+// Protocol status slots are listed only while that protocol is configured.
+const MODBUS_STATUS_USAGE = { start: 7,  end: 13, who: "System", purpose: "Modbus master status" };
+const DLMS_STATUS_USAGE   = { start: 14, end: 37, who: "System", purpose: "DLMS master status + meter id" };
 
 // Build the "who uses which registers" rows from every producer we know about.
 // Only *used* spans appear --- unused pool registers are omitted by design.
-function poolUsage(reads) {
+function poolUsage(reads, dlmsReads, modbusOn, dlmsOn) {
   const rows = [...SYS_USAGE];
-  for (const r of reads) {
+  if (modbusOn) rows.push(MODBUS_STATUS_USAGE);
+  if (dlmsOn) rows.push(DLMS_STATUS_USAGE);
+  for (const r of dlmsOn ? dlmsReads : []) {
+    const w = dlmsWords(r);
+    if (w <= 0) continue;
+    rows.push({
+      start: Number(r.poolAddress),
+      end: Number(r.poolAddress) + w - 1,
+      who: "DLMS Master",
+      purpose: (r.name || r.obis || "unnamed") + (r.enabled ? "" : " (disabled)"),
+    });
+  }
+  for (const r of modbusOn ? reads : []) {
     const w = entryWords(r);
     if (w <= 0) continue;
     rows.push({
@@ -337,8 +451,8 @@ function poolUsage(reads) {
 }
 
 // ---- pool register section (usage map, not values) ------------------------
-function PoolRegisterSection({ reads }) {
-  const rows = poolUsage(reads);
+function PoolRegisterSection({ reads, dlmsReads, modbusOn, dlmsOn }) {
+  const rows = poolUsage(reads, dlmsReads, modbusOn, dlmsOn);
   return (
     <div className="mdcu-card mt-3">
       <div className="d-flex align-items-center gap-2 mb-3">
@@ -411,16 +525,38 @@ export default function Status() {
     return () => { alive = false; };
   }, []);
 
+  const [dcfg, setDcfg] = useState(null); // DLMS: { connection, reads, source } | null
+  useEffect(() => {
+    let alive = true;
+    getDlmsConfig().then(({ config, source }) => {
+      if (alive) setDcfg({ ...config, source });
+    });
+    return () => { alive = false; };
+  }, []);
+
+  const modbusOn = isModbusConfigured(cfg);
+  const dlmsOn = isDlmsConfigured(dcfg);
+
   const reads = cfg?.reads ?? [];
   const conn = cfg?.connection ?? null;
+  const dreads = dcfg?.reads ?? [];
+  const dconn = dcfg?.connection ?? null;
 
   // Poll counters (every 2s) and the pool window covering all reads (every 1s).
-  const statusPoll = usePoll(getMasterStatus, 2000);
-  const span = poolSpan(reads);
+  // Protocols that aren't configured are not polled at all.
+  const statusPoll = usePoll(() => (modbusOn ? getMasterStatus() : Promise.resolve(null)), 2000, [modbusOn]);
+  const span = modbusOn ? poolSpan(reads) : null;
   const regsPoll = usePoll(
     () => (span ? getRegs(span.start, span.count) : Promise.resolve(null)),
     1000,
     [span?.start, span?.count]
+  );
+  const dStatusPoll = usePoll(() => (dlmsOn ? getDlmsStatus() : Promise.resolve(null)), 2000, [dlmsOn]);
+  const dspan = dlmsOn ? dlmsSpan(dreads) : null;
+  const dRegsPoll = usePoll(
+    () => (dspan ? getRegs(dspan.start, dspan.count) : Promise.resolve(null)),
+    1000,
+    [dspan?.start, dspan?.count]
   );
 
   // Device wall-clock (sys.epoch, reg 4..5) --- the reference for "last poll"
@@ -430,22 +566,31 @@ export default function Status() {
 
   const status = statusPoll.data?.status ?? EMPTY_STATUS;
   const regs = regsPoll.data ?? null;
+  const dStatus = dStatusPoll.data?.status ?? EMPTY_STATUS;
+  const dRegs = dRegsPoll.data ?? null;
 
   // Attach each entry's live pool words so ModbusMasterSection can decode them.
   const readsWithWords = reads.map((r) => ({ ...r, words: entryWordsFromPool(r, regs) }));
 
   // Honest source badge: live only when every feeding source is live.
-  const sources = [cfg?.source, statusPoll.data?.source, regsPoll.data?.source].filter(Boolean);
+  const sources = [
+    cfg?.source, dcfg?.source,
+    modbusOn && statusPoll.data?.source, modbusOn && regsPoll.data?.source,
+    dlmsOn && dStatusPoll.data?.source, dlmsOn && dRegsPoll.data?.source,
+  ].filter(Boolean);
   const live = sources.length > 0 && sources.every((s) => s === "live");
-  const badge = cfg == null ? { text: "loading", cls: "secondary" }
+  const badge = (cfg == null || dcfg == null) ? { text: "loading", cls: "secondary" }
               : live ? { text: "live", cls: "success" }
               : { text: "demo", cls: "secondary" };
 
   // Sub-sections: Pool Registers first, then one per configured protocol.
   const tabs = [
-    { id: "pool",   label: "Pool Registers", icon: "bi-table" },
-    { id: "modbus", label: "Modbus Master",  icon: "bi-hdd-network" },
+    { id: "pool", label: "Pool Registers", icon: "bi-table" },
+    ...(modbusOn ? [{ id: "modbus", label: "Modbus Master", icon: "bi-hdd-network" }] : []),
+    ...(dlmsOn ? [{ id: "dlms", label: "DLMS / COSEM Master", icon: "bi-lightning-charge" }] : []),
   ];
+  // A tab can disappear (config loads late / protocol removed): fall back to Pool.
+  const activeTab = tabs.some((t) => t.id === tab) ? tab : "pool";
 
   return (
     <>
@@ -462,7 +607,7 @@ export default function Status() {
           <li className="nav-item" key={t.id}>
             <button
               type="button"
-              className={`nav-link ${tab === t.id ? "active" : ""}`}
+              className={`nav-link ${activeTab === t.id ? "active" : ""}`}
               onClick={() => setTab(t.id)}
             >
               <i className={`bi ${t.icon} me-1`} />{t.label}
@@ -471,8 +616,15 @@ export default function Status() {
         ))}
       </ul>
 
-      {tab === "pool" && <PoolRegisterSection reads={reads} />}
-      {tab === "modbus" && (
+      {activeTab === "pool" && (
+        <PoolRegisterSection reads={reads} dlmsReads={dreads} modbusOn={modbusOn} dlmsOn={dlmsOn} />
+      )}
+      {activeTab === "dlms" && (
+        dconn
+          ? <DlmsMasterSection conn={dconn} status={dStatus} reads={dreads} regs={dRegs} deviceEpoch={deviceEpoch} />
+          : <div className="mdcu-card mt-3 text-secondary small">Loading DLMS configuration…</div>
+      )}
+      {activeTab === "modbus" && (
         conn
           ? <ModbusMasterSection conn={conn} status={status} reads={readsWithWords} deviceEpoch={deviceEpoch} />
           : <div className="mdcu-card mt-3 text-secondary small">Loading master configuration…</div>

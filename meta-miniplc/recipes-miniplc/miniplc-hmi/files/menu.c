@@ -177,6 +177,7 @@ static void overview_create(lv_obj_t *parent);
 static void plc_create(lv_obj_t *parent);
 static void protocols_create(lv_obj_t *parent);
 static void dlms_create(lv_obj_t *parent);
+static void dlms_update(void);
 static void iot_create(lv_obj_t *parent);
 static void settings_create(lv_obj_t *parent);
 static void about_create(lv_obj_t *parent);
@@ -621,7 +622,12 @@ static lv_obj_t *create_card(lv_obj_t *parent, int32_t x, int32_t y,
     return card;
 }
 
-static void create_proto_tile(lv_obj_t *parent, int32_t x, int32_t y,
+/* Overview > PROTOCOL STATUS tiles. The widgets are kept so
+ * overview_proto_update() can rewrite them from live protocol state. */
+typedef struct { lv_obj_t *nm; lv_obj_t *st; lv_obj_t *dot; } proto_tile_t;
+static proto_tile_t ov_ptile[4];
+
+static proto_tile_t create_proto_tile(lv_obj_t *parent, int32_t x, int32_t y,
                               int32_t w, int32_t h, const char *name,
                               const char *status, lv_color_t led)
 {
@@ -654,6 +660,7 @@ static void create_proto_tile(lv_obj_t *parent, int32_t x, int32_t y,
     lv_obj_set_style_text_color(st, COL_TEXT_MUTED, 0);
     lv_label_set_text(st, status);
     lv_obj_align(st, LV_ALIGN_BOTTOM_LEFT, 16, 0);
+    return (proto_tile_t){ .nm = nm, .st = st, .dot = dot };
 }
 
 /* A single interface tile (fieldbus / industrial bus) with detail rows:
@@ -801,10 +808,12 @@ static void overview_create(lv_obj_t *parent)
     lv_obj_align(ov_net_vals, LV_ALIGN_TOP_RIGHT, 0, 30);
 
     lv_obj_t *proto = create_card(parent, 400, 210, 392, 156, "PROTOCOL STATUS");
-    create_proto_tile(proto,   0, 22, 180, 54, "Modbus TCP",  "Running",   COL_LED_GREEN);
-    create_proto_tile(proto, 192, 22, 180, 54, "MQTT",        "Connected", COL_LED_GREEN);
-    create_proto_tile(proto,   0, 82, 180, 54, "OPC UA",      "Idle",      COL_LED_YELLOW);
-    create_proto_tile(proto, 192, 82, 180, 54, "PLC Runtime", "5 ms",      COL_LED_GREEN);
+    /* Initial text only; overview_proto_update() fills in the live protocols
+     * (Modbus / DLMS, shown once configured) and the remaining placeholders. */
+    ov_ptile[0] = create_proto_tile(proto,   0, 22, 180, 54, "--", "", COL_LED_OFF);
+    ov_ptile[1] = create_proto_tile(proto, 192, 22, 180, 54, "--", "", COL_LED_OFF);
+    ov_ptile[2] = create_proto_tile(proto,   0, 82, 180, 54, "--", "", COL_LED_OFF);
+    ov_ptile[3] = create_proto_tile(proto, 192, 82, 180, 54, "--", "", COL_LED_OFF);
 
     /* ---- Below the fold: fieldbus / industrial bus (scroll down) ----
      * Serial 1 + Serial 2 share the top row; CAN 1 sits below. */
@@ -859,13 +868,15 @@ static void dlms_create(lv_obj_t *parent)
     lv_obj_set_style_pad_all(parent, 0, 0);
     lv_obj_set_style_bg_color(parent, COL_BG_SCREEN, 0);
 
-    dl_status   = create_tile(parent, 0, 0, "DLMS STATUS",  "Coming soon", "IEC 62056");
+    /* Row 0: link / meter / freshness.  Row 1: the first three enabled reads
+     * (values come from the poller; names, units and multipliers from the
+     * config, which is edited on the web UI under Configuration > DLMS). */
+    dl_status   = create_tile(parent, 0, 0, "DLMS STATUS",  "Disabled",    "IEC 62056");
     dl_meter    = create_tile(parent, 1, 0, "METER ID",     "--",          "logical device");
-    dl_obis     = create_tile(parent, 2, 0, "OBIS",         "1.0.1.8.0",   "active energy");
-    dl_lastread = create_tile(parent, 0, 1, "LAST READ",    "--",          "timestamp");
-    dl_errors   = create_tile(parent, 1, 1, "ERRORS",       "0",           "comm failures");
-    dl_settings = create_tile(parent, 2, 1, "WEB UI",       "Configure",   "via browser");
-    set_tile_led(&dl_settings, COL_ACCENT);
+    dl_lastread = create_tile(parent, 2, 0, "LAST READ",    "--",          "0 errors");
+    dl_obis     = create_tile(parent, 0, 1, "READ 1",       "--",          "configure on web UI");
+    dl_errors   = create_tile(parent, 1, 1, "READ 2",       "--",          "");
+    dl_settings = create_tile(parent, 2, 1, "READ 3",       "--",          "");
 }
 
 static void iot_create(lv_obj_t *parent)
@@ -989,6 +1000,60 @@ static void sys_pool_update(void)
                  (uint16_t)(mdcu_get_u16(MDCU_SYS_HEARTBEAT) + 1U));
 }
 
+/* Fill the PROTOCOL STATUS card: configured live protocols first (Modbus,
+ * DLMS -- real connection state), then placeholders for MQTT / OPC UA / the
+ * PLC runtime (no status feed yet), first four wins. A protocol that is not
+ * configured is not listed. */
+static void overview_proto_update(void)
+{
+    struct { char name[24]; char st[32]; lv_color_t led; } row[8];
+    int n = 0;
+
+    mb_conn_t mc;
+    if (mb_get_conn(&mc) == 0) {
+        int cfg = mb_read_count() > 0 || (mc.xport == MB_XPORT_RTU ? mc.serial_port[0] != '\0'
+                                                                    : mc.ip_address[0] != '\0');
+        if (cfg) {
+            snprintf(row[n].name, sizeof(row[n].name), "%s",
+                     mc.xport == MB_XPORT_RTU ? "Modbus RTU" : "Modbus TCP");
+            if (mb_is_connected() && mc.enabled) { snprintf(row[n].st, sizeof(row[n].st), "Connected");  row[n].led = COL_LED_GREEN; }
+            else if (mc.enabled)                 { snprintf(row[n].st, sizeof(row[n].st), "Connecting"); row[n].led = COL_LED_YELLOW; }
+            else                                 { snprintf(row[n].st, sizeof(row[n].st), "Disabled");   row[n].led = COL_LED_OFF; }
+            n++;
+        }
+    }
+
+    dlc_conn_t dc;
+    if (dv_get_conn(&dc) == 0 && (dv_read_count() > 0 || dc.ip_address[0] != '\0')) {
+        snprintf(row[n].name, sizeof(row[n].name), "DLMS / COSEM");
+        if (dv_is_connected() && dc.enabled) {
+            int nr = dv_read_count();
+            snprintf(row[n].st, sizeof(row[n].st), "Connected %d", nr);
+            row[n].led = COL_LED_GREEN;
+        } else if (dc.enabled) { snprintf(row[n].st, sizeof(row[n].st), "Connecting"); row[n].led = COL_LED_YELLOW; }
+        else                   { snprintf(row[n].st, sizeof(row[n].st), "Disabled");   row[n].led = COL_LED_OFF; }
+        n++;
+    }
+
+    /* Placeholders (unchanged from before; no status feed yet). */
+    snprintf(row[n].name, sizeof(row[n].name), "MQTT");        snprintf(row[n].st, sizeof(row[n].st), "Connected"); row[n++].led = COL_LED_GREEN;
+    snprintf(row[n].name, sizeof(row[n].name), "OPC UA");      snprintf(row[n].st, sizeof(row[n].st), "Idle");      row[n++].led = COL_LED_YELLOW;
+    snprintf(row[n].name, sizeof(row[n].name), "PLC Runtime"); snprintf(row[n].st, sizeof(row[n].st), "5 ms");      row[n++].led = COL_LED_GREEN;
+
+    for (int i = 0; i < 4; i++) {
+        if (!ov_ptile[i].nm) continue;
+        if (i < n) {
+            lv_label_set_text(ov_ptile[i].nm, row[i].name);
+            lv_label_set_text(ov_ptile[i].st, row[i].st);
+            lv_obj_set_style_bg_color(ov_ptile[i].dot, row[i].led, 0);
+        } else {
+            lv_label_set_text(ov_ptile[i].nm, "");
+            lv_label_set_text(ov_ptile[i].st, "");
+            lv_obj_set_style_bg_opa(ov_ptile[i].dot, LV_OPA_TRANSP, 0);
+        }
+    }
+}
+
 static void overview_update(void)
 {
     char buf[64];
@@ -1078,6 +1143,8 @@ static void overview_update(void)
             lv_obj_set_style_bg_color(ov_net_led, c, 0);
         }
     }
+
+    overview_proto_update();
 }
 
 static void protocols_update(void)
@@ -1148,6 +1215,81 @@ static void protocols_update(void)
                      data.error_count == 0 ? COL_LED_OFF :
                      (data.error_count < 10 ? COL_LED_YELLOW : COL_LED_RED));
     }
+}
+
+static void dlms_update(void)
+{
+    dlc_conn_t conn;
+    dlc_data_t data;
+    if (dv_get_conn(&conn) != 0 || dv_get_data(&data) != 0) return;
+
+    char buf[96];
+
+    /* Status + target */
+    if (dv_is_connected() && conn.enabled) {
+        set_tile_value(&dl_status, "Connected");
+        set_tile_led(&dl_status, COL_LED_GREEN);
+    } else if (conn.enabled) {
+        set_tile_value(&dl_status, "Connecting");
+        set_tile_led(&dl_status, COL_LED_YELLOW);
+    } else {
+        set_tile_value(&dl_status, "Disabled");
+        set_tile_led(&dl_status, COL_LED_OFF);
+    }
+    if (conn.ip_address[0])
+        snprintf(buf, sizeof(buf), "%s:%u", conn.ip_address, conn.port);
+    else
+        snprintf(buf, sizeof(buf), "IEC 62056");
+    set_tile_subtitle(&dl_status, buf);
+
+    /* Meter id (logical device name) */
+    set_tile_value(&dl_meter, data.meter_id[0] ? data.meter_id : "--");
+
+    /* First three enabled reads -> tiles READ 1..3: "value unit", subtitle
+     * "NAME  OBIS".  Value shown = raw * multiplier (the pool keeps raw). */
+    {
+        tile_t *rt[3] = { &dl_obis, &dl_errors, &dl_settings };
+        int slot = 0;
+        for (int i = 0; i < dv_read_count() && slot < 3; i++) {
+            dlc_read_t e;
+            if (dv_get_read(i, &e) != 0 || !e.enabled) continue;
+            double v;
+            if (dv_get_last_value(i, &v) == 0) {
+                snprintf(buf, sizeof(buf), "%.6g %s", v * e.multiplier, e.unit);
+                set_tile_value(rt[slot], buf);
+                set_tile_led(rt[slot], dv_is_connected() ? COL_LED_GREEN : COL_LED_OFF);
+            } else {
+                set_tile_value(rt[slot], "--");
+                set_tile_led(rt[slot], conn.enabled ? COL_LED_YELLOW : COL_LED_OFF);
+            }
+            snprintf(buf, sizeof(buf), "%s  %s", e.name, e.obis);
+            set_tile_subtitle(rt[slot], buf);
+            slot++;
+        }
+        for (; slot < 3; slot++) {
+            set_tile_value(rt[slot], "--");
+            set_tile_subtitle(rt[slot], dv_read_count() ? "(not configured)" : "configure on web UI");
+            set_tile_led(rt[slot], COL_LED_OFF);
+        }
+    }
+
+    /* Last good poll; subtitle carries the error count. */
+    if (data.last_update_time) {
+        time_t t = (time_t)data.last_update_time;
+        struct tm *tmv = localtime(&t);
+        if (tmv) {
+            snprintf(buf, sizeof(buf), "%02d:%02d:%02d", tmv->tm_hour, tmv->tm_min, tmv->tm_sec);
+            set_tile_value(&dl_lastread, buf);
+        }
+    } else {
+        set_tile_value(&dl_lastread, "--");
+    }
+    snprintf(buf, sizeof(buf), "%lu error%s", (unsigned long)data.error_count,
+             data.error_count == 1 ? "" : "s");
+    set_tile_subtitle(&dl_lastread, buf);
+    set_tile_led(&dl_lastread,
+                 data.error_count == 0 ? COL_LED_OFF :
+                 (data.error_count < 10 ? COL_LED_YELLOW : COL_LED_RED));
 }
 
 /*****************************
@@ -1549,6 +1691,8 @@ void menu_loop(void)
             /* Poll the Modbus master continuously so the pool stays fresh for
              * every consumer, independent of which screen is visible. */
             mb_poll_all();
+            /* DLMS is polled by the separate dlms-poller process; the HMI just
+             * reads its results from the pool (see dlms_view). */
             /* Keep the SYS pool mirror (clock, uptime, heartbeat) fresh for
              * REST/web consumers on every tab, not just Overview. */
             sys_pool_update();
@@ -1556,6 +1700,7 @@ void menu_loop(void)
             switch (mmInst.current_mmId) {
                 case mm_overview_id:  overview_update();  break;
                 case mm_protocols_id: protocols_update(); break;
+                case mm_dlms_id:      dlms_update();      break;
                 default: break;
             }
             modbus_last_poll_time = now;
@@ -1671,6 +1816,10 @@ void menu_create(void)
             mb_poll_all();
         }
     }
+
+    /* DLMS is driven by the dlms-poller process; prime the read-only view so
+     * the first paint has the config/pool state. */
+    dv_refresh();
 
 #if LV_FONT_MONTSERRAT_24
     font_large  = &lv_font_montserrat_24;

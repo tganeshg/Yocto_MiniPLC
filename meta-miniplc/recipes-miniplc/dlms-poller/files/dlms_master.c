@@ -1,0 +1,333 @@
+/**
+ * @file dlms_master.c
+ * DLMS/COSEM master poller. Owns one meter association + a read list, polls it,
+ * mirrors values into the register pool and publishes status + meter id into
+ * the SYS pool slots. All Gurux specifics are behind dlms_gurux_bridge.h.
+ * Config comes from dlc_config_load() (dlms_config.c); no Gurux in the parser.
+ */
+
+#define _GNU_SOURCE
+#include <inttypes.h>
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+
+#include <mdcu_pool.h>
+#include <mdcu_regmap.h>
+
+#include "dlms_master.h"
+#include "dlms_gurux_bridge.h"
+
+/* Per-reply wait. */
+#define DLC_IO_TIMEOUT_MS    1500
+/* After a failed connect, wait this long before retrying so a dead meter
+ * doesn't cost DLC_IO_TIMEOUT_MS on every tick. */
+#define DLC_RECONNECT_MS     10000
+/* Logical device name object (IEC 62056-6-2 "COSEM logical device name"). */
+#define DLC_LDN_OBIS         "0.0.42.0.0.255"
+
+/**********************
+ *  STATE
+ **********************/
+static dlc_conn_t   conn;
+static dlc_read_t   reads[DLC_MAX_READS];
+static int          read_n;
+static double       last_val[DLC_MAX_READS];
+static bool         last_ok[DLC_MAX_READS];
+static bool         logged[DLC_MAX_READS];   /* first good read per association */
+static dlc_data_t   data;
+static gxb_session *session;
+static uint64_t     next_poll_ms;
+static uint64_t     next_connect_ms;
+
+/**********************
+ *  HELPERS
+ **********************/
+static uint64_t now_ms(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000u + (uint64_t)ts.tv_nsec / 1000000u;
+}
+
+/* Mirror the meter id (ASCII) into the SYS pool as packed chars, 2/reg low byte
+ * first, NUL-padded, so the HMI can show it without linking us. */
+static void publish_meter_id(const char *id)
+{
+    if (!mdcu_pool_is_open())
+        return;
+    uint16_t w[MDCU_SYS_DLM_METERID_REGS];
+    memset(w, 0, sizeof(w));
+    size_t cap = sizeof(w);                       /* bytes */
+    for (size_t i = 0; id && id[i] && i < cap; i++) {
+        uint16_t cur = w[i / 2];
+        if (i & 1) cur |= (uint16_t)((unsigned char)id[i] << 8);
+        else       cur |= (uint16_t)((unsigned char)id[i]);
+        w[i / 2] = cur;
+    }
+    (void)mdcu_write_block(MDCU_SYS_DLM_METERID, w, MDCU_SYS_DLM_METERID_REGS);
+}
+
+static void publish_status(void)
+{
+    if (!mdcu_pool_is_open())
+        return;
+    uint16_t flags = 0;
+    if (conn.connected) flags |= MDCU_SYS_DLM_FLAG_CONNECTED;
+    if (conn.enabled)   flags |= MDCU_SYS_DLM_FLAG_ENABLED;
+    (void)mdcu_set_u16(MDCU_SYS_DLM_FLAGS,       flags);
+    (void)mdcu_set_u32(MDCU_SYS_DLM_ERRORS,      data.error_count);
+    (void)mdcu_set_u32(MDCU_SYS_DLM_SUCCESS,     data.success_count);
+    (void)mdcu_set_u32(MDCU_SYS_DLM_LASTUPD_SEC, data.last_update_time);
+}
+
+static void disconnect(void)
+{
+    if (session) {
+        gxb_close(session);
+        session = NULL;
+    }
+    conn.connected = false;
+    data.meter_id[0] = '\0';
+    publish_meter_id("");
+    publish_status();
+}
+
+static void format_value(const gxb_value_t *v, char *buf, size_t n)
+{
+    switch (v->kind) {
+    case GXB_V_UINT:  snprintf(buf, n, "%" PRIu64, v->u); break;
+    case GXB_V_INT:   snprintf(buf, n, "%" PRId64, v->i); break;
+    case GXB_V_FLOAT: snprintf(buf, n, "%.6g", v->f);     break;
+    case GXB_V_STR:   snprintf(buf, n, "\"%s\"", v->s);   break;
+    default:          snprintf(buf, n, "(none)");         break;
+    }
+}
+
+/* Mirror one value into the pool with the pool's typed setters (native layout,
+ * multi-word low word first). Returns 0, or -1 if not representable (string).
+ * Out-of-range values wrap (two's complement), floats round. */
+static int store_value(const dlc_read_t *e, const gxb_value_t *v)
+{
+    if (v->kind != GXB_V_UINT && v->kind != GXB_V_INT && v->kind != GXB_V_FLOAT)
+        return -1;
+
+    int64_t iv = (v->kind == GXB_V_UINT)  ? (int64_t)v->u
+               : (v->kind == GXB_V_INT)   ? v->i
+                                          : (int64_t)llround(v->f);
+    double  dv = (v->kind == GXB_V_FLOAT) ? v->f : (double)iv;
+
+    if (!mdcu_pool_is_open())
+        return 0;
+
+    uint32_t r = e->pool_address;
+    switch (e->dtype) {
+    case DLC_DT_U16: return mdcu_set_u16(r, (uint16_t)iv);
+    case DLC_DT_I16: return mdcu_set_i16(r, (int16_t)iv);
+    case DLC_DT_U32: return mdcu_set_u32(r, (uint32_t)iv);
+    case DLC_DT_I32: return mdcu_set_i32(r, (int32_t)iv);
+    case DLC_DT_U64: return mdcu_set_u64(r, (uint64_t)iv);
+    case DLC_DT_I64: return mdcu_set_i64(r, iv);
+    case DLC_DT_F32: return mdcu_set_f32(r, (float)dv);
+    case DLC_DT_F64: return mdcu_set_f64(r, dv);
+    default:         return -1;
+    }
+}
+
+/**********************
+ *  CONNECTION
+ **********************/
+static int connect_meter(void)
+{
+    int err = 0;
+    session = gxb_open(conn.ip_address, conn.port, conn.client_address,
+                       conn.server_address, conn.low_auth ? 1 : 0,
+                       conn.password, DLC_IO_TIMEOUT_MS, &err);
+    if (!session) {
+        fprintf(stderr, "[DLMS] connect to %s:%u failed: %s\n",
+                conn.ip_address, conn.port, gxb_strerror(err));
+        return -1;
+    }
+    conn.connected = true;
+    memset(logged, 0, sizeof(logged));
+    printf("[DLMS] Connected to %s:%u client=%u server=%u\n",
+           conn.ip_address, conn.port, conn.client_address,
+           (unsigned)conn.server_address);
+
+    /* Best-effort: identify the meter for the HMI. Not required to poll. */
+    gxb_value_t v;
+    if (gxb_read(session, GXB_OBJ_DATA, DLC_LDN_OBIS, 2, &v) == 0 &&
+        v.kind == GXB_V_STR) {
+        snprintf(data.meter_id, sizeof(data.meter_id), "%s", v.s);
+        publish_meter_id(data.meter_id);
+        printf("[DLMS] meter id \"%s\"\n", data.meter_id);
+    }
+    publish_status();
+    return 0;
+}
+
+/**********************
+ *  POLLING
+ **********************/
+void dlc_poll_all(void)
+{
+    if (!conn.enabled) {
+        if (conn.connected)
+            disconnect();
+        return;
+    }
+
+    uint64_t now = now_ms();
+    if (now < next_poll_ms)
+        return;
+
+    if (!session) {
+        if (now < next_connect_ms)
+            return;
+        if (connect_meter() != 0) {
+            data.error_count++;
+            next_connect_ms = now_ms() + DLC_RECONNECT_MS;
+            publish_status();
+            return;
+        }
+    }
+    next_poll_ms = now_ms() + (conn.poll_ms ? conn.poll_ms : DLC_DEFAULT_POLL_MS);
+
+    int any_ok = 0;
+    for (int i = 0; i < read_n; i++) {
+        const dlc_read_t *e = &reads[i];
+        if (!e->enabled)
+            continue;
+
+        gxb_value_t v;
+        int rc = gxb_read(session, (int)e->obj_type, e->obis, e->attribute, &v);
+        if (rc != 0) {
+            data.error_count++;
+            last_ok[i] = false;
+            fprintf(stderr, "[DLMS] read '%s' (%s) failed: %s\n",
+                    e->name, e->obis, gxb_strerror(rc));
+            /* A transport failure poisons the association; an application
+             * error (e.g. access denied) only affects this entry. */
+            if (rc & 0x20000000 /* DLMS_ERROR_TYPE_COMMUNICATION_ERROR */) {
+                disconnect();
+                next_connect_ms = now_ms() + DLC_RECONNECT_MS;
+                return;
+            }
+            continue;
+        }
+        if (store_value(e, &v) != 0) {
+            data.error_count++;
+            last_ok[i] = false;
+            fprintf(stderr, "[DLMS] read '%s' (%s): value is not numeric\n",
+                    e->name, e->obis);
+            continue;
+        }
+        last_val[i] = (v.kind == GXB_V_FLOAT) ? v.f
+                    : (v.kind == GXB_V_UINT)  ? (double)v.u : (double)v.i;
+        last_ok[i] = true;
+        data.success_count++;
+        any_ok = 1;
+
+        if (!logged[i]) {            /* log once per association, not per poll */
+            char buf[112];
+            format_value(&v, buf, sizeof(buf));
+            printf("[DLMS] read %s %s = %s\n", e->name, e->obis, buf);
+            logged[i] = true;
+        }
+    }
+    if (any_ok)
+        data.last_update_time = (uint32_t)time(NULL);
+    publish_status();
+}
+
+/**********************
+ *  CONFIG / ACCESSORS
+ **********************/
+void dlc_set_config(const dlc_conn_t *c, const dlc_read_t *r, int n)
+{
+    disconnect();
+    memset(&conn, 0, sizeof(conn));
+    if (c)
+        conn = *c;
+    conn.connected = false;
+    if (conn.port == 0)           conn.port = DLC_DEFAULT_PORT;
+    if (conn.client_address == 0) conn.client_address = DLC_DEFAULT_CLIENT;
+    if (conn.poll_ms == 0)        conn.poll_ms = DLC_DEFAULT_POLL_MS;
+
+    if (n < 0) n = 0;
+    if (n > DLC_MAX_READS) n = DLC_MAX_READS;
+    read_n = n;
+    if (n > 0 && r)
+        memcpy(reads, r, (size_t)n * sizeof(reads[0]));
+    memset(last_ok, 0, sizeof(last_ok));
+    memset(logged, 0, sizeof(logged));
+    data.meter_id[0] = '\0';
+    next_poll_ms = next_connect_ms = 0;
+    publish_meter_id("");
+    publish_status();
+}
+
+void dlc_load_config(void)
+{
+    dlc_conn_t c;
+    dlc_read_t r[DLC_MAX_READS];
+    int n = 0;
+    (void)dlc_config_load(DLC_CONFIG_FILE, &c, r, DLC_MAX_READS, &n);
+    fprintf(stderr, "[DLMS] load_config: %s:%u client=%u server=%u auth=%s poll=%ums en=%d reads=%d\n",
+            c.ip_address, c.port, c.client_address, (unsigned)c.server_address,
+            c.low_auth ? "low" : "none", c.poll_ms, c.enabled, n);
+    dlc_set_config(&c, r, n);
+}
+
+int dlc_init(void)
+{
+    dlc_load_config();
+    return 0;
+}
+
+void dlc_deinit(void)
+{
+    disconnect();
+}
+
+int dlc_get_conn(dlc_conn_t *out)
+{
+    if (!out) return -1;
+    *out = conn;
+    return 0;
+}
+
+int dlc_read_count(void) { return read_n; }
+
+int dlc_get_read(int idx, dlc_read_t *out)
+{
+    if (!out || idx < 0 || idx >= read_n) return -1;
+    *out = reads[idx];
+    return 0;
+}
+
+int dlc_get_data(dlc_data_t *out)
+{
+    if (!out) return -1;
+    *out = data;
+    return 0;
+}
+
+bool dlc_is_connected(void)
+{
+    return conn.connected && session != NULL;
+}
+
+int dlc_get_last_value(int idx, double *out)
+{
+    if (!out || idx < 0 || idx >= read_n || !last_ok[idx]) return -1;
+    *out = last_val[idx];
+    return 0;
+}
+
+uint32_t dlc_poll_interval_ms(void)
+{
+    return conn.poll_ms ? conn.poll_ms : DLC_DEFAULT_POLL_MS;
+}

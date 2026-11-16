@@ -9,6 +9,22 @@ peers that the host runs locally.
 | Folder | What it tests | How |
 |--------|---------------|-----|
 | `modbus/` | Phase 1 — Modbus TCP master in `miniplc-hmi` | Spins a pymodbus TCP slave on the host, writes `/tmp/modbus_config.txt` on the Pi pointing at the host, restarts the HMI, scrapes `/var/log/miniplc-hmi.log` for connect + read success. |
+| `dlms/` | Phase 2 — DLMS/COSEM master in `miniplc-hmi` (`dlms_master.c` + Gurux bridge) | **Host, no Pi:** `run_host_test.sh` compiles the real poller + bridge + Gurux natively and runs it against `dlms_sim.py` (public client, LOW auth right/wrong password, closed port), checking the values land in the register pool. `dlms_selfcheck.py` checks the simulator itself with a stock Gurux client. **On the Pi:** `run_phase2_test.py` (passes on the Pi, 2026-11-15) writes `/etc/plc/dlms_master.json`, restarts the HMI and checks the log. `run_phase3_api_test.py` exercises the DLMS REST endpoints on the Pi (validation, write-only password, file mode, status); it needs no simulator. `python3 dlms_sim.py --live` runs a long-lived simulator whose values move, for demos. |
+
+DLMS host deps: `gcc`, and `pip install --user --break-system-packages gurux-dlms`
+(pure Python, for the simulator). `run_host_test.sh` takes the Gurux C sources
+from the tree BitBake fetched for the `gurux-dlms` recipe (`bitbake gurux-dlms`
+once, or set `GURUX_SRC`). gurux-dlms 1.0.203's Python server needs several
+workarounds (listed at the top of `dlms_sim.py`); re-check them when bumping it.
+
+> **Stale:** `modbus/run_phase1_test.py` still writes `/tmp/modbus_config.txt`
+> and looks for a `[MODBUS] self-test OK` line. The Modbus master has since
+> moved to `/etc/plc/modbus_master.json` (see `modbus.c`), so that test no
+> longer matches the code.
+
+Also: `settings/run_timezone_test.py` checks the time zone REST endpoints on the
+Pi (zone list, rejection of bad/traversal names, applying a zone and the OS
+actually using it); it restores the original zone.
 
 ## Conventions
 

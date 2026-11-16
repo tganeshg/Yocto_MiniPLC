@@ -5,6 +5,10 @@
  * section-based (like Status) so future settings (network, hostname, ...) drop
  * in as more cards.
  *
+ * Time Zone: pick the device's IANA zone (Asia/Kolkata, Europe/Berlin, ...).
+ * The device clock itself stays UTC; the zone changes the local time shown on
+ * the touchscreen and here.
+ *
  * Time & NTP: configure chronyd on the device --- enable/disable, the NTP
  * server list, and how often to sync. The live device clock (decoded from
  * sys.epoch) is shown up top so a wrong RTC is obvious at a glance, which is
@@ -20,6 +24,7 @@ import { usePoll } from "../hooks/usePoll.js";
 import {
   getNtpConfig, saveNtpConfig, getNtpStatus, syncNtpNow, SYNC_INTERVALS,
 } from "../api/ntp.js";
+import { getTimezone, getZones, setTimezone, zoneOffsetLabel, fmtInZone } from "../api/timezone.js";
 
 const MAX_SERVERS = 4;
 
@@ -73,21 +78,140 @@ function Field({ label, hint, children }) {
 }
 
 // ---- live device clock card ----------------------------------------------
-function DeviceClockCard({ epochSec }) {
+// Shows local time in the device's time zone (when known), with UTC underneath.
+function DeviceClockCard({ epochSec, tz }) {
   const c = fmtClock(epochSec);
+  const local = tz && epochSec ? fmtInZone(epochSec, tz) : null;
   return (
     <div className="mdcu-card h-100">
       <div className="d-flex align-items-center gap-2 mb-3">
         <i className="bi bi-clock-history" />
         <div className="mdcu-stat-label mb-0">Device Clock</div>
       </div>
-      <div className="display-6 font-monospace">{c.time}</div>
-      <div className="text-secondary">{c.date}</div>
+      <div className="display-6 font-monospace">{local ? local.time : c.time}</div>
+      <div className="text-secondary">
+        {local ? local.date : c.date}
+        {local && <span> &middot; {tz} <span className="small">({zoneOffsetLabel(tz)})</span></span>}
+      </div>
+      {local && <div className="text-secondary small mt-1">{c.date} {c.time}</div>}
       {c.suspect && (
         <div className="alert alert-warning py-2 px-3 small mb-0 mt-3">
           <i className="bi bi-exclamation-triangle me-1" />
           Clock looks unset (pre-2020). Enable NTP below to correct it.
         </div>
+      )}
+    </div>
+  );
+}
+
+// ---- time zone card -------------------------------------------------------
+function TimeZoneCard({ tz, onChanged }) {
+  const [zones, setZones] = useState(null);
+  const [available, setAvailable] = useState(true);
+  const [source, setSource] = useState("");
+  const [sel, setSel] = useState("");
+  const [filter, setFilter] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [err, setErr] = useState("");
+  const [done, setDone] = useState("");
+
+  useEffect(() => {
+    let alive = true;
+    Promise.all([getTimezone(), getZones()]).then(([t, z]) => {
+      if (!alive) return;
+      setAvailable(t.available);
+      setSource(t.source === "live" && z.source === "live" ? "live" : "demo");
+      // Always offer the current zone, even if it is a legacy alias not in the list.
+      setZones(z.zones.includes(t.timezone) ? z.zones : [...z.zones, t.timezone]);
+      setSel(t.timezone);
+      onChanged(t.timezone);
+    });
+    return () => { alive = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  if (!zones) {
+    return (
+      <div className="mdcu-card h-100 d-flex align-items-center gap-2">
+        <div className="spinner-border spinner-border-sm text-secondary" role="status" />
+        <span className="text-secondary small">Loading time zones…</span>
+      </div>
+    );
+  }
+
+  const f = filter.trim().toLowerCase().replace(/ /g, "_");
+  const visible = zones.filter((z) => !f || z.toLowerCase().includes(f) || z === sel);
+  // Group "Region/City" by Region; the lone "UTC" entry goes first.
+  const groups = {};
+  for (const z of visible) {
+    const g = z.includes("/") ? z.split("/")[0] : "Universal";
+    (groups[g] = groups[g] || []).push(z);
+  }
+  const groupNames = Object.keys(groups).sort((a, b) =>
+    a === "Universal" ? -1 : b === "Universal" ? 1 : a.localeCompare(b));
+
+  const changed = sel && sel !== tz;
+  const onApply = async () => {
+    setSaving(true); setErr(""); setDone("");
+    try {
+      await setTimezone(sel);
+      onChanged(sel);
+      setDone(`Time zone set to ${sel}.`);
+    } catch (e) { setErr(e.message || "Failed to set time zone"); }
+    finally { setSaving(false); }
+  };
+
+  return (
+    <div className="mdcu-card h-100">
+      <div className="d-flex align-items-center justify-content-between mb-3">
+        <div className="d-flex align-items-center gap-2">
+          <i className="bi bi-globe2" />
+          <div className="mdcu-stat-label mb-0">Time Zone</div>
+          {source === "demo" && <span className="badge text-bg-secondary">demo</span>}
+        </div>
+        {tz && <span className="badge text-bg-secondary">{tz} &middot; {zoneOffsetLabel(tz)}</span>}
+      </div>
+
+      {!available || zones.length === 0 ? (
+        <div className="alert alert-warning py-2 px-3 small mb-0">
+          <i className="bi bi-exclamation-triangle me-1" />
+          The time zone database (tzdata) is not installed on this device, so only UTC is available.
+        </div>
+      ) : (
+        <>
+          <Field label="Search" hint="type part of a city or region">
+            <input className="form-control form-control-sm" type="text" value={filter}
+              placeholder="e.g. Kolkata, Berlin, New_York" onChange={(e) => setFilter(e.target.value)} />
+          </Field>
+          <Field label="Time zone">
+            <select className="form-select" value={sel} onChange={(e) => { setSel(e.target.value); setDone(""); setErr(""); }}>
+              {groupNames.map((g) => (
+                <optgroup key={g} label={g}>
+                  {groups[g].map((z) => (
+                    <option key={z} value={z}>{z.replace(/_/g, " ")}  ({zoneOffsetLabel(z)})</option>
+                  ))}
+                </optgroup>
+              ))}
+            </select>
+            {visible.length === 0 && <div className="form-text small">No zone matches “{filter}”.</div>}
+          </Field>
+          <div className="d-flex align-items-center gap-2">
+            <button className="btn btn-primary btn-sm" disabled={!changed || saving} onClick={onApply}>
+              {saving && <span className="spinner-border spinner-border-sm me-1" role="status" />}
+              Apply time zone
+            </button>
+            {changed && !saving && <span className="text-warning small">Not applied yet</span>}
+            {done && !changed && <span className="text-success small"><i className="bi bi-check-circle me-1" />{done}</span>}
+          </div>
+          {err && (
+            <div className="alert alert-danger py-2 px-3 small mb-0 mt-2">
+              <i className="bi bi-exclamation-triangle me-1" />{err}
+            </div>
+          )}
+          <div className="form-text small mt-2">
+            The device clock stays UTC; this changes the local time shown here and on the touchscreen.
+          </div>
+        </>
       )}
     </div>
   );
@@ -247,19 +371,23 @@ function TimeNtpSection({ deviceEpoch }) {
 export default function Settings() {
   const sysPoll = usePoll(() => getRegs(4, 2), 1000);
   const deviceEpoch = sysEpochSec(sysPoll.data);
+  const [tz, setTz] = useState(null);   // device time zone (set by TimeZoneCard)
 
   return (
     <>
       <div className="d-flex align-items-center justify-content-between">
         <div>
           <h5 className="mb-1">Settings</h5>
-          <div className="text-secondary small">System time synchronisation and general device settings.</div>
+          <div className="text-secondary small">Time zone, time synchronisation and general device settings.</div>
         </div>
       </div>
 
       <div className="row g-3 mt-1">
         <div className="col-12 col-lg-5">
-          <DeviceClockCard epochSec={deviceEpoch} />
+          <DeviceClockCard epochSec={deviceEpoch} tz={tz} />
+        </div>
+        <div className="col-12 col-lg-7">
+          <TimeZoneCard tz={tz} onChanged={setTz} />
         </div>
       </div>
 

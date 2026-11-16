@@ -7,12 +7,20 @@ PACKAGE_ARCH = "${MACHINE_ARCH}"
 
 inherit packagegroup
 
+# Time zone database for the Settings > Time Zone selector. Every region, but
+# not tzdata-posix / tzdata-right (duplicate trees for POSIX / leap-second
+# modes that nothing here uses); the full set is ~2.4 MB on disk.
+MINIPLC_TZDATA = "tzdata-core tzdata-misc tzdata-africa tzdata-americas \
+    tzdata-antarctica tzdata-arctic tzdata-asia tzdata-atlantic \
+    tzdata-australia tzdata-europe tzdata-pacific"
+
 COMPATIBLE_MACHINE = "^rpi$"
 
 RDEPENDS:${PN} = "\
     libmdcu-pool \
     plc-firmware \
     miniplc-hmi \
+    dlms-poller \
     mini-plc-web \
     nginx \
     unzip \
@@ -24,4 +32,5 @@ RDEPENDS:${PN} = "\
     iproute2 \
     chrony \
     chronyc \
+    ${MINIPLC_TZDATA} \
 "

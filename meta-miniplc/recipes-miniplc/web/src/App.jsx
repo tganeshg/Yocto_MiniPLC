@@ -2,6 +2,7 @@ import { Routes, Route } from "react-router-dom";
 import AppShell from "./layout/AppShell.jsx";
 import Overview from "./pages/Overview.jsx";
 import Modbus from "./pages/Modbus.jsx";
+import Dlms from "./pages/Dlms.jsx";
 import Status from "./pages/Status.jsx";
 import Settings from "./pages/Settings.jsx";
 import Placeholder from "./pages/Placeholder.jsx";
@@ -12,6 +13,7 @@ import { NAV_LEAVES } from "./layout/navModel.js";
 const PAGES = {
   "/": <Overview />,
   "/protocols/modbus": <Modbus />,
+  "/protocols/dlms": <Dlms />,
   "/status": <Status />,
   "/settings": <Settings />,
 };

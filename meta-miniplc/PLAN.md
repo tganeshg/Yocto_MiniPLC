@@ -63,10 +63,10 @@ Touchscreen (LVGL HMI)
 | 0 | Layer bootstrap + silent boot + HMI source migration into meta-miniplc | ✅ DONE |
 | 0.5 | Display fix — switch fbdev → DRM for VC4 KMS 7" DSI panel | ✅ DONE |
 | 1 | Modbus TCP backend in LVGL app | ✅ DONE & VERIFIED ON HARDWARE |
-| 2 | DLMS/COSEM module in LVGL app | ❌ NOT STARTED |
-| 3 | Protocol plugins in plc-firmware (REST API) | ⚠️ PARTIAL — register-pool REST (`/api/regs`, `/api/regmap`) done; protocol clients not started |
-| 4 | Web frontend wiring | ⚠️ PARTIAL — React source migrated in-layer, reads `/api/regs` live; protocol-config pages not wired |
-| 5 | Yocto integration & build cleanup | partial — gurux-dlms recipe still needed |
+| 2 | DLMS/COSEM master in LVGL app | ✅ DONE & VERIFIED ON HARDWARE against a simulated meter (2026-11-15); not yet tried against a real meter |
+| 3 | Protocol config REST in plc-firmware | ⚠️ PARTIAL — register-pool REST, `/api/config/modbus/master*` and `/api/config/dlms/master*` done & verified on hardware; NTP done; no protocol *data* endpoints (values are read via `/api/regs`) |
+| 4 | Web frontend wiring | ⚠️ PARTIAL — Modbus and **DLMS / COSEM** config pages live (DLMS: connection, readings editor with OBIS presets, live values decoded from the pool, status); other protocol pages are placeholders |
+| 5 | Yocto integration & build cleanup | partial — gurux-dlms recipe done; HMI wiring + packagegroup entry pending |
 
 **Also landed (cross-cutting):** `libmdcu-pool` shared register pool
 recipe; HMI Overview redesign (device/gauges/network/protocol/Fieldbus
@@ -202,9 +202,126 @@ wall time on every tab.
 
 ---
 
-## Phase 2 — DLMS/COSEM ❌ NOT STARTED
+## Phase 2 — DLMS/COSEM ✅ DONE & VERIFIED ON HARDWARE (simulated meter)
 
 **Goal:** Add DLMS client tab so the HMI can read IEC 62056 smart meters.
+
+### Update 2026-11-16 — DLMS poller moved into its own process
+
+To keep the GPL contained, all Gurux-linked code now lives in a **standalone
+`dlms-poller` process** (`recipes-miniplc/dlms-poller/`, LICENSE
+`GPL-2.0-only & MIT`). It is the only binary that links `libgurux_dlms`;
+`miniplc-hmi` no longer does (checked with `objdump -p`).
+- `dlms-poller` — `dlms_poller_main.c` (opens the pool, loads the config,
+  ticks `dlc_poll_all()` every 250 ms), `dlms_master.{c,h}`,
+  `dlms_gurux_bridge.{c,h}`, sysvinit script `/etc/init.d/dlms-poller`
+  (log: `/var/log/dlms-poller.log`), in `packagegroup-miniplc`.
+- `recipes-miniplc/dlms-common/dlms_config.{c,h}` — the Gurux-free JSON config
+  types + parser, shared by the poller and the HMI (kept in its own dir so the
+  poller's `CMakeLists.txt` can't shadow the HMI's via FILESEXTRAPATHS).
+- HMI: `dlms_view.{c,h}` — read-only view (config file + pool). The DLMS tab
+  and Overview tile use it; the HMI no longer polls DLMS.
+- Pool: new `MDCU_SYS_DLM_METERID` (SYS+22..37, 32 ASCII bytes) so the HMI can
+  show the meter id without linking the poller.
+- Firmware: saving the DLMS config now restarts `dlms-poller`, not the HMI.
+- **Deployed & verified on the Pi (2026-11-16, at 192.168.137.183):** at
+  runtime the HMI maps no Gurux library and the poller does; Phase 2 test 7/7,
+  Phase 3 REST test ALL PASS, meter id read back from SYS 22..37, web DLMS /
+  Status / Overview pages live. Saving DLMS config restarts the poller, which
+  reloads (checked).
+- Found on that Pi: chronyd had **no boot link** (chrony was evidently copied
+  on by hand, so its package postinst never ran `update-rc.d`), so the clock
+  stayed at 2018 after reboot. Registered `S20chronyd` on the device; a
+  flashed image gets it from the chrony package itself.
+
+The bullets below describe the original (in-HMI) layout; the files have moved
+as above but the behaviour is unchanged.
+
+### What landed
+
+- `miniplc-hmi/files/dlms_master.{c,h}` — the poller. Public API is `dlc_*`
+  (Gurux owns `dlms_*`, so files are `dlms_master.*`, not `dlms.*`). Owns one
+  meter association + up to 32 read entries (Data/Register attribute by OBIS),
+  mirrors raw values into the pool with the pool's typed setters (**low word
+  first** — differs from the Modbus master's hi-word-first ABCD mirror),
+  publishes status into new `MDCU_SYS_DLM_*` SYS slots, rate-limits itself via
+  `pollMs`, backs off 10 s after a failed connect.
+- `dlms_gurux_bridge.{c,h}` — the only file that includes Gurux headers; owns
+  the socket and DLMS/TCP WRAPPER exchange. NONE and LOW authentication.
+  No ciphering / HLS, no HDLC/serial.
+- `dlms_master_config.c` — loads `/etc/plc/dlms_master.json` (same shape of
+  convention as `modbus_master.json`; document format in the file header).
+  Split out so the poller has no json-c dependency.
+- `menu.c` — DLMS tab now live (status, meter id, first read, last read,
+  errors); polled from `menu_loop()`.
+- Build: `gurux-dlms` recipe (built with `-DDLMS_IGNORE_SERVER`, headers
+  installed under `gurux-dlms/include/` because some include `../include/`),
+  `CMakeLists.txt`, `miniplc-hmi_1.0.bb` (r15).
+
+### Phase 3/4 for DLMS (done 2026-11-15, verified on the Pi)
+
+- **REST** (`plc-firmware-src/api/rest_api.c`): `GET|POST /api/config/dlms/master`
+  and `GET /api/config/dlms/master/status`, modelled on the Modbus master
+  endpoints. POST validates everything (ip, port, addresses, pollMs, auth,
+  per-read OBIS / dataType / objectType / attribute / unit / name / pool
+  footprint inside the R range, max 32 reads), writes
+  `/etc/plc/dlms_master.json` (**mode 0600**) and restarts the HMI. The LOW-auth
+  password is **write-only**: GET returns only `passwordSet`, and an empty
+  password on POST keeps the stored one. Status comes from the `MDCU_SYS_DLM_*`
+  pool slots the HMI publishes.
+- **Web** (`web/src/pages/Dlms.jsx`, `api/dlms.js`): Configuration > Industrial
+  Protocols > DLMS / COSEM (second entry, after Modbus). New readings default
+  to the next free pool address. Live values are the pool words behind the
+  *saved* config, decoded low-word-first.
+- **Status page** (`web/src/pages/Status.jsx`): lists only *configured*
+  protocols — a protocol's tab, polling and pool-usage rows appear once it has
+  a host/reads (so with Modbus unconfigured there is no Modbus tab). DLMS tab:
+  health strip + live values decoded from the pool.
+- **Overview > Protocol Status** (web + touchscreen): Modbus and DLMS tiles are
+  now live (connected / connecting / disconnected / disabled) and appear only
+  once configured. The other tiles (MQTT, OPC UA, PLC Runtime) are still
+  placeholders with made-up status. Shared "configured" logic:
+  `web/src/domain/protocols.js`.
+- **HMI**: optional per-read `unit`; the DLMS tab shows status, meter id, last
+  read (+ error count) and the first three readings with value and unit.
+- **Tests**: `tests/dlms/run_phase3_api_test.py` (41 checks against the Pi's
+  REST API); `dlms_sim.py --live` makes the simulated meter's values move for
+  demos.
+
+### Time zone selection (done 2026-11-15, verified on the Pi)
+
+Settings > **Time Zone** card: searchable list of the IANA zones installed on the
+device (525), grouped by region, with each zone's UTC offset; the Device Clock
+card shows local time in the chosen zone with UTC underneath.
+- **Firmware** (`rest_api.c`): `GET|POST /api/config/timezone`,
+  `GET /api/config/timezone/zones`. POST validates the name against the real
+  zoneinfo files (rejects traversal, `posix/`/`right/`, directories, unknown
+  names), then atomically repoints `/etc/localtime` and writes `/etc/timezone`.
+- **Device clock stays UTC** (kernel, pool epoch, NTP); only local time changes.
+  The HMI clock follows with **no restart** (checked with a long-running
+  `localtime()` process on the Pi; the HMI has no `TZ` set).
+- **Image**: `packagegroup-miniplc` now pulls every `tzdata-*` region package
+  (not `posix`/`right`, ~2.4 MB) and `recipes-extended/tzdata/tzdata.bbappend`
+  defaults the zone to UTC. Before this the image had no zoneinfo at all.
+  The Pi in use got the files copied in by hand (no image rebuild yet).
+- **Tests**: `tests/settings/run_timezone_test.py` (24 checks on the Pi).
+- **Overview**: the Device card shows the device's current date and time (RTC,
+  in the chosen zone, with its UTC offset), ticking every second.
+
+### Still open
+
+- Try a real meter (the simulator only proves protocol conformance for the
+  happy path; vendor quirks, ciphering and big object lists are untested).
+- Verified on the Pi 2026-11-15: `run_phase2_test.py` PASS (connect, meter id,
+  5 reads) and the values read back from the pool via `GET /api/regs`.
+  The `MDCU_SYS_DLM_*` status slots and the DLMS tab on the touchscreen were
+  not independently checked.
+- Polling runs on the UI thread: a dead meter can stall the UI up to ~1.5 s per
+  attempt (connect failures back off 10 s). Same trade-off as Modbus.
+- Not supported: ciphering, HLS authentication, HDLC over serial/optical,
+  profile generic / block-heavy objects, push/notifications.
+
+### Original plan (kept for reference)
 
 ### New files
 
@@ -213,7 +330,7 @@ wall time on every tab.
 | `recipes-miniplc/miniplc-hmi/files/dlms.h` | Config struct, data struct, prototypes |
 | `recipes-miniplc/miniplc-hmi/files/dlms.c` | Implementation using gurux.dlms.c |
 | `recipes-miniplc/miniplc-hmi/files/dlms_gurux_bridge.c/h` | Shim around gurux's C API (same pattern as `libmodbus_bridge.c`) |
-| `recipes-protocols/gurux-dlms/gurux-dlms_1.0.bb` | New Yocto recipe for gurux.dlms.c (MIT, IEC 62056) |
+| `recipes-protocols/gurux-dlms/gurux-dlms_git.bb` | ✅ Yocto recipe for gurux.dlms.c — **GPL-2.0-only, dual-licensed (see licensing note below)** |
 
 ### DLMS config struct (mirror modbus.h)
 
@@ -234,6 +351,18 @@ typedef struct {
 - Add `dlms_create()` in `menu.c` (mirrors `protocols_create()`)
 - Tiles: connection status, meter address, last read timestamp, OBIS values
 - `dlms_update()` polled from `menu_loop()` the same way as Modbus
+
+### ⚠️ Licensing — decide before shipping
+
+gurux.dlms.c is **GPL-2.0-only** (no "or later"), not MIT; Gurux sells a
+commercial license as the alternative (https://gurux.fi/OpenSource).
+**Decision (2026-11-16):** the product is a POC, not commercial yet, so we use
+the GPL version but keep it contained: only the standalone `dlms-poller`
+process links Gurux (that binary is GPLv2); `miniplc-hmi`, `plc-firmware` and
+the web UI talk to it only through the register pool / config file and stay
+MIT. Shipping devices still means providing the `dlms-poller` source.
+The user has their own DLMS client/server source; the plan is to replace
+Gurux with an in-house implementation later and drop the GPL dependency.
 
 ### Layer wiring
 
@@ -330,7 +459,7 @@ tar -czf web-dist.tar.gz -C dist .
 
 | File | Change | Status |
 |------|--------|--------|
-| `recipes-protocols/gurux-dlms/gurux-dlms_1.0.bb` | **NEW** — build gurux.dlms.c | ❌ |
+| `recipes-protocols/gurux-dlms/gurux-dlms_git.bb` | Builds `libgurux_dlms.so.0` + headers + `gurux-dlms.pc`; pinned to upstream commit `11a4fefe69` (no release tags) | ✅ builds, QA clean |
 | `recipes-core/packagegroups/packagegroup-miniplc.bb` | Add `gurux-dlms` to RDEPENDS | ❌ |
 | `recipes-graphics/lvgl/lvgl_9.4.0.bb` | Verify `lv_conf.h` for both 5" and 7" panels | ⚠️ partial |
 | `recipes-miniplc/miniplc-hmi/miniplc-hmi_1.0.bb` | Add `dlms.c/h` to SRC_URI | ❌ |
@@ -359,7 +488,7 @@ environment variables.
 | Folder | Tests | Status |
 |--------|-------|--------|
 | `tests/modbus/` | Phase 1 (modbus_sim + run_phase1_test) | ✅ |
-| `tests/dlms/` | Phase 2 (planned) | — |
+| `tests/dlms/` | Phase 2 — simulator + host self-check done and passing; `run_phase2_test.py` defines the HMI contract (config `/tmp/dlms_config.txt`, log lines) and fails until `dlms.c` lands | ⚠️ harness only |
 
 ---
 
@@ -392,5 +521,5 @@ environment variables.
   that source.  See **Phase 4**.
 
 ### Yocto
-- `recipes-protocols/gurux-dlms/gurux-dlms_1.0.bb` — **Phase 5 NEW**
+- `recipes-protocols/gurux-dlms/gurux-dlms_git.bb` — ✅ done (Phase 5)
 - `recipes-core/packagegroups/packagegroup-miniplc.bb` — add gurux-dlms

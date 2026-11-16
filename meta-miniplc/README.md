@@ -48,9 +48,14 @@ meta-miniplc/
 │   └── nginx/
 │       └── nginx_%.bbappend                    Reverse proxy /api → civetweb
 │
+├── recipes-protocols/
+│   └── gurux-dlms/                             gurux.dlms.c shared lib (GPL-2.0-only, see PLAN.md)
+│
 ├── recipes-miniplc/
 │   ├── libmdcu-pool/                           Shared 50k×16-bit register pool recipe
 │   ├── miniplc-hmi/                            LVGL touchscreen UI recipe
+│   ├── dlms-poller/                            DLMS/COSEM meter poller process (only Gurux/GPL binary)
+│   ├── dlms-common/                            DLMS config parser shared by poller + HMI
 │   ├── plc-firmware/                           REST API + ladder runtime recipe
 │   ├── plc-firmware-src/                       plc-firmware C/C++ source tree
 │   ├── web/                                    React/Vite web UI source (in-layer)

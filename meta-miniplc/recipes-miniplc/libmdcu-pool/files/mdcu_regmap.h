@@ -59,4 +59,25 @@
 /* Epoch seconds of the last successful poll, u32 at SYS+12..13 */
 #define MDCU_SYS_MBM_LASTUPD_SEC  (MDCU_RNG_SYS_BASE + 12U)
 
+/* ---- DLMS/COSEM master runtime status (writer: HMI dlms poller) ----
+ * Same scheme as the Modbus master block above: the poller lives in the HMI
+ * process and publishes its live counters here every poll so the firmware can
+ * serve a status endpoint from the shared pool. u32 slots are little-endian
+ * word order (low word first). */
+/* Status flags, u16 at SYS+14: bit0 = link connected, bit1 = master enabled */
+#define MDCU_SYS_DLM_FLAGS        (MDCU_RNG_SYS_BASE + 14U)
+#define MDCU_SYS_DLM_FLAG_CONNECTED  0x0001U
+#define MDCU_SYS_DLM_FLAG_ENABLED    0x0002U
+/* Cumulative failed reads, u32 at SYS+16..17 */
+#define MDCU_SYS_DLM_ERRORS       (MDCU_RNG_SYS_BASE + 16U)
+/* Cumulative successful reads, u32 at SYS+18..19 */
+#define MDCU_SYS_DLM_SUCCESS      (MDCU_RNG_SYS_BASE + 18U)
+/* Epoch seconds of the last successful poll, u32 at SYS+20..21 */
+#define MDCU_SYS_DLM_LASTUPD_SEC  (MDCU_RNG_SYS_BASE + 20U)
+/* DLMS meter logical device name (ASCII), packed 2 chars/reg low byte first,
+ * NUL-padded. SYS+22..37 (16 regs = 32 bytes). Writer: dlms-poller; the HMI
+ * reads it so it can show the meter id without linking the (GPL) poller. */
+#define MDCU_SYS_DLM_METERID      (MDCU_RNG_SYS_BASE + 22U)
+#define MDCU_SYS_DLM_METERID_REGS 16U
+
 #endif /* MDCU_REGMAP_H */

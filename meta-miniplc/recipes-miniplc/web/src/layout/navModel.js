@@ -26,6 +26,7 @@ export const NAV_MENU = [
         icon: "bi-hdd-network",
         children: [
           { to: "/protocols/modbus", label: "Modbus", icon: "bi-hdd-network" },
+          { to: "/protocols/dlms", label: "DLMS / COSEM", icon: "bi-lightning-charge" },
           { to: "/protocols/profinet", label: "PROFINET", icon: "bi-ethernet" },
           { to: "/protocols/profibus", label: "PROFIBUS", icon: "bi-hdd-stack" },
           { to: "/protocols/ethercat", label: "EtherCAT", icon: "bi-diagram-2" },
@@ -33,7 +34,6 @@ export const NAV_MENU = [
           { to: "/protocols/iec104", label: "IEC 60870-5-104", icon: "bi-broadcast-pin" },
           { to: "/protocols/iec102", label: "IEC 60870-5-102", icon: "bi-broadcast" },
           { to: "/protocols/iec61850", label: "IEC 61850", icon: "bi-lightning" },
-          { to: "/protocols/dlms", label: "DLMS / COSEM", icon: "bi-lightning-charge" },
         ],
       },
       {

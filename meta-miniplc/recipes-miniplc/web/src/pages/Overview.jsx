@@ -1,5 +1,10 @@
 import { Fragment, useEffect, useRef, useState } from "react";
 import { useSystemStatus } from "../hooks/useSystemStatus.js";
+import { usePoll } from "../hooks/usePoll.js";
+import { getMasterConfig, getMasterStatus } from "../api/modbus.js";
+import { getDlmsConfig, getDlmsStatus } from "../api/dlms.js";
+import { isModbusConfigured, isDlmsConfigured } from "../domain/protocols.js";
+import { getTimezone, fmtInZone, zoneOffsetLabel } from "../api/timezone.js";
 import { formatUptime } from "../domain/sysmap.js";
 
 /*
@@ -19,8 +24,9 @@ const DEVICE = { model: "FXD-iX-R1", firmware: "v0.4.1", ui: "v0.1.0", serial: "
 const LOAD_PCT = 37; // CPU load %  (placeholder)
 const MEM_PCT = 61; // memory %    (placeholder)
 
-const PROTOCOLS = [
-  { name: "Modbus TCP", state: "ok", detail: "Running \u00B7 12 tags" },
+// Modbus and DLMS tiles are LIVE (see useProtocolTiles below). These remain
+// placeholders until MQTT / OPC UA / the PLC runtime have a status feed.
+const PLACEHOLDER_PROTOCOLS = [
   { name: "MQTT", state: "ok", detail: "Connected" },
   { name: "OPC UA", state: "warn", detail: "Idle" },
   { name: "PLC Runtime", state: "ok", detail: "Scan 5 ms" },
@@ -61,6 +67,35 @@ const FIELDBUS = [
 ];
 
 const STALE_AFTER_MS = 5000;
+
+// Live protocol tiles: a protocol appears only once configured, and its dot
+// follows the master's real state (connected / disconnected / disabled).
+function masterTile(name, cfg, status, noun) {
+  const n = cfg.reads?.length ?? 0;
+  const what = `${n} ${noun}${n === 1 ? "" : "s"}`;
+  if (status?.connected) return { name, state: "ok", detail: `Connected \u00B7 ${what}` };
+  if (status?.enabled)   return { name, state: "warn", detail: "Disconnected" };
+  return { name, state: "off", detail: `Disabled \u00B7 ${what}` };
+}
+
+function useProtocolTiles() {
+  const [mb, setMb] = useState(null);
+  const [dl, setDl] = useState(null);
+  useEffect(() => {
+    let alive = true;
+    getMasterConfig().then(({ config }) => alive && setMb(config));
+    getDlmsConfig().then(({ config }) => alive && setDl(config));
+    return () => { alive = false; };
+  }, []);
+  const mbOn = isModbusConfigured(mb);
+  const dlOn = isDlmsConfigured(dl);
+  const mbSt = usePoll(() => (mbOn ? getMasterStatus() : Promise.resolve(null)), 2000, [mbOn]);
+  const dlSt = usePoll(() => (dlOn ? getDlmsStatus() : Promise.resolve(null)), 2000, [dlOn]);
+  const tiles = [];
+  if (mbOn) tiles.push(masterTile(mb.connection.transport === "rtu" ? "Modbus RTU" : "Modbus TCP", mb, mbSt.data?.status, "read"));
+  if (dlOn) tiles.push(masterTile("DLMS / COSEM", dl, dlSt.data?.status, "reading"));
+  return tiles;
+}
 
 const tempPct = (c) => Math.max(0, Math.min(100, (c / 85) * 100));
 const tempColor = (c) =>
@@ -122,9 +157,19 @@ function Iface({ item }) {
 
 export default function Overview() {
   const { status, source } = useSystemStatus(2000);
+  const protocols = [...useProtocolTiles(), ...PLACEHOLDER_PROTOCOLS];
   const [lastUpdate, setLastUpdate] = useState(null);
   const [now, setNow] = useState(Date.now());
   const lastHb = useRef(null);
+
+  // Device time zone (Settings > Time Zone), fetched once; local time falls
+  // back to UTC until it arrives or if the endpoint is unreachable.
+  const [tz, setTz] = useState("UTC");
+  useEffect(() => {
+    let alive = true;
+    getTimezone().then((t) => { if (alive) setTz(t.timezone || "UTC"); });
+    return () => { alive = false; };
+  }, []);
 
   // Mark a fresh sample whenever the heartbeat advances.
   useEffect(() => {
@@ -151,6 +196,13 @@ export default function Overview() {
   const agoText =
     lastUpdate != null ? `updated ${Math.round(agoMs / 1000)}s ago` : "connecting\u2026";
 
+  // Device RTC: the pool epoch sampled at `lastUpdate`, advanced by the browser
+  // clock in between 2 s polls so the seconds tick smoothly. A pre-2001 value
+  // means the clock was never set -> show "--" rather than a bogus date.
+  const rtcSec = status?.epoch && status.epoch > 1000000000 && lastUpdate
+    ? status.epoch + Math.max(0, Math.floor((now - lastUpdate) / 1000)) : null;
+  const rtc = rtcSec ? fmtInZone(rtcSec, tz) : null;
+
   const temp = status?.cpuTempC;
   const tempVal = temp != null ? `${Math.round(temp)}\u00B0` : "--";
 
@@ -159,6 +211,13 @@ export default function Overview() {
       <div className="d-flex align-items-center justify-content-between mb-3">
         <p className="text-secondary mb-0">System overview &amp; interface status.</p>
         <div className="d-flex align-items-center gap-2">
+          {rtc && (
+            <span className="ov-clock" title={`Device time · ${tz} (${zoneOffsetLabel(tz)})`}>
+              <i className="bi bi-clock me-1" />
+              <span className="font-monospace">{rtc.date} {rtc.time}</span>
+              <span className="text-secondary small ms-1">{zoneOffsetLabel(tz)}</span>
+            </span>
+          )}
           <span className="ov-updated">{agoText}</span>
           <span className={`mdcu-pill mdcu-pill-${pill.state}`}>
             <i className={`bi ${pill.icon} me-1`} />
@@ -222,11 +281,11 @@ export default function Overview() {
 
       <div className="mdcu-card mt-3">
         <div className="mdcu-stat-label">
-          Protocol Status <span className="ov-count">&middot; {PROTOCOLS.length} enabled</span>
+          Protocol Status <span className="ov-count">&middot; {protocols.length} configured</span>
         </div>
-        {PROTOCOLS.length ? (
+        {protocols.length ? (
           <div className="ov-proto">
-            {PROTOCOLS.map((p) => (
+            {protocols.map((p) => (
               <div className="ov-ptile" key={p.name}>
                 {p.name}
                 <div className="ov-ptile-st">

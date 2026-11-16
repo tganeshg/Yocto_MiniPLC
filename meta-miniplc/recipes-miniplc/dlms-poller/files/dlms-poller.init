@@ -1,0 +1,47 @@
+#!/bin/sh
+### BEGIN INIT INFO
+# Provides:          dlms-poller
+# Required-Start:    $network
+# Required-Stop:
+# Default-Start:     2 3 4 5
+# Default-Stop:      0 1 6
+# Short-Description: FlexiDon iX DLMS/COSEM meter poller
+### END INIT INFO
+
+PATH=/sbin:/bin:/usr/sbin:/usr/bin
+DAEMON=/usr/bin/dlms-poller
+NAME=dlms-poller
+DESC="DLMS poller"
+PID=/run/dlms-poller.pid
+LOG=/var/log/dlms-poller.log
+
+test -x "$DAEMON" || exit 0
+
+case "$1" in
+start)
+    echo -n "Starting $DESC: "
+    : > "$LOG" 2>/dev/null || true
+    # busybox start-stop-daemon has no --stdout/--stderr — wrap with sh -c.
+    start-stop-daemon --start --quiet --oknodo \
+        --background --make-pidfile --pidfile "$PID" \
+        --exec /bin/sh -- -c "exec >>$LOG 2>&1; exec $DAEMON"
+    echo "$NAME."
+    ;;
+stop)
+    echo -n "Stopping $DESC: "
+    start-stop-daemon --stop --quiet --oknodo --retry 5 --pidfile "$PID"
+    rm -f "$PID"
+    echo "$NAME."
+    ;;
+restart|force-reload)
+    "$0" stop
+    sleep 1
+    "$0" start
+    ;;
+*)
+    echo "Usage: /etc/init.d/$(basename "$0") {start|stop|restart}" >&2
+    exit 1
+    ;;
+esac
+
+exit 0

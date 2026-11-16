@@ -1,7 +1,12 @@
 SUMMARY = "MiniPLC LVGL local HMI (framebuffer)"
-PR = "r14"
+PR = "r16"
 LICENSE = "MIT"
 LIC_FILES_CHKSUM = "file://${COMMON_LICENSE_DIR}/MIT;md5=0835ade698e0bcf8506ecda2f7b4f302"
+
+# dlms_config.c/.h (JSON parser only, no Gurux) are shared with the dlms-poller
+# recipe. They live in their own dir so nothing else there (e.g. another
+# CMakeLists.txt) can shadow this recipe's files.
+FILESEXTRAPATHS:prepend := "${THISDIR}/../dlms-common:"
 
 SRC_URI = "file://CMakeLists.txt \
            file://main.c \
@@ -12,6 +17,10 @@ SRC_URI = "file://CMakeLists.txt \
            file://modbus.h \
            file://libmodbus_bridge.c \
            file://libmodbus_bridge.h \
+           file://dlms_view.c \
+           file://dlms_view.h \
+           file://dlms_config.c \
+           file://dlms_config.h \
            file://miniplc-hmi.service \
            file://miniplc-hmi.init \
            file://mdcu-net-apply \
@@ -27,6 +36,8 @@ inherit cmake systemd pkgconfig update-rc.d
 # xf86drmMode.h (lv_conf.h has LV_USE_LINUX_DRM=1), and that header
 # #include <drm.h> — which libdrm ships under .../libdrm/drm.h, not on
 # the default search path.  So we still need libdrm at build time.
+# DLMS is handled by the separate dlms-poller process (it owns the Gurux/GPL
+# link); the HMI only reads the pool + config, so no gurux-dlms here.
 DEPENDS += "lvgl libmodbus libdrm libmdcu-pool json-c"
 RDEPENDS:${PN} += "libmodbus libdrm libmdcu-pool json-c init-ifupdown dhcpcd iproute2"
 

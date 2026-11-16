@@ -19,15 +19,20 @@ pkg_check_modules(DRM REQUIRED libdrm)
 # protocol pollers, REST API, and the future ladder VM.
 pkg_check_modules(MDCU_POOL REQUIRED mdcu-pool)
 
-# json-c — the Modbus master reads its poll-list config (a JSON document shared
+# json-c — the Modbus master and the DLMS view read their JSON config (shared
 # with the firmware REST server) from disk.
 pkg_check_modules(JSONC REQUIRED json-c)
 
+# DLMS/COSEM is polled by the separate dlms-poller process (which owns the
+# Gurux/GPL link). The HMI only shows it: dlms_view reads the config file +
+# the register pool. dlms_config.c is the shared (Gurux-free) JSON parser.
 add_executable(miniplc-hmi
     main.c
     menu.c
     modbus.c
     libmodbus_bridge.c
+    dlms_view.c
+    dlms_config.c
     flexidon_logo.c
 )
 
