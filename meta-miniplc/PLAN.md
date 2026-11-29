@@ -103,7 +103,14 @@ bad / out-of-range instead of wrapping. Each tag has an origin (meter + OBIS cod
 a changed reading never shows the old quantity as good. Segment `mdcu_pool.v4`,
 `libmdcu-pool` r5, `plc-firmware` r8. On the Pi: `tests/dlms/run_tags_test.py` 28/28,
 tags API 81/81, pool tests and all earlier tests pass. Simulated meter only.
-Next: step 5, Modbus in its own process.
+
+**Step 5 done (2026-11-29): `modbus-poller`** (r0), out of the HMI (r19). Values are
+low word first like DLMS. One bad reading or silent unit no longer stops the others,
+`pollMs` works, saving Modbus settings no longer restarts the HMI, and a device that
+never answers no longer holds up the screen. The supervisor is shared with
+`dlms-poller` (`driver-common/`), the settings parser with the firmware and HMI
+(`modbus-common/`). On the Pi: `tests/modbus/` 42/42 (Modbus TCP; RTU untested) and
+all earlier tests pass. Next: step 6, Tags page and HMI/Status on tags.
 
 ---
 
@@ -184,7 +191,8 @@ python3 meta-miniplc/tests/modbus/run_phase1_test.py
 
 - Resolved since: config moved to `/etc/plc/modbus_master.json`, and polling
   runs on every tab (`menu_loop()` calls `mb_poll_all()` unconditionally).
-- `tests/modbus/run_phase1_test.py` was not updated for that and is stale.
+- `run_phase1_test.py` was replaced by `run_modbus_test.py` on 2026-11-29, when the
+  master moved into its own process (`modbus-poller`).
 - Modbus polling still runs on the HMI's UI thread, so an unreachable slave can
   stall the screen.
 
@@ -543,7 +551,7 @@ environment variables.
 
 | Folder | Tests | Status |
 |--------|-------|--------|
-| `tests/modbus/` | Phase 1 (modbus_sim + run_phase1_test) | ⚠️ stale (old config path/log lines) |
+| `tests/modbus/` | Modbus TCP end to end on the Pi | ✅ 2026-11-29 |
 | `tests/dlms/` | Simulator, self-check, host poller test, Pi end-to-end, Pi REST, Pi faults | ✅ 2026-11-29 |
 | `tests/settings/` | Time zone REST on the Pi | ✅ 2026-11-29 |
 
@@ -560,8 +568,7 @@ environment variables.
 - `main.c` — DRM-first display init, evdev touch attach
 - `menu.c/h` — tabbed UI, modbus integration, Overview redesign + Fieldbus
 - `flexidon_logo.c` — compiled-in ARGB8888 brand logo (LVGL has no PNG decoder)
-- `modbus.c/h` — Modbus TCP master (Phase 1 done)
-- `libmodbus_bridge.c/h` — libmodbus name-clash shim
+- `modbus_view.c/h` — read-only view of the Modbus master (polling: `recipes-miniplc/modbus-poller/`)
 - `dlms_view.c/h` — read-only DLMS view (config file + pool)
 - `CMakeLists.txt` — wires lvgl + libmodbus + libdrm + libmdcu-pool + json-c (never gurux)
 

@@ -1,10 +1,10 @@
 SUMMARY = "Mini PLC firmware — REST API, ladder runtime, GPIO, project apply (civetweb)"
-PR = "r8"
+PR = "r9"
 HOMEPAGE = "https://github.com/"
 LICENSE = "MIT"
 LIC_FILES_CHKSUM = "file://${COMMON_LICENSE_DIR}/MIT;md5=0835ade698e0bcf8506ecda2f7b4f302"
 
-FILESEXTRAPATHS:prepend := "${THISDIR}/../plc-firmware-src:${THISDIR}/files:${THISDIR}/../dlms-common:"
+FILESEXTRAPATHS:prepend := "${THISDIR}/../plc-firmware-src:${THISDIR}/files:${THISDIR}/../dlms-common:${THISDIR}/../modbus-common:"
 
 SRC_URI = " \
     file://CMakeLists.txt \
@@ -19,6 +19,8 @@ SRC_URI = " \
     file://core/tag_registry.c \
     file://core/tag_registry.h \
     file://dlms_origin.h \
+    file://modbus_config.c \
+    file://modbus_config.h \
     file://api/rest_api.c \
     file://api/rest_api.h \
     file://api/rest_tags.c \

@@ -15,7 +15,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 
-#include "modbus.h"
+#include "modbus_view.h"
 #include "dlms_view.h"
 #include "lvgl/lvgl.h"
 

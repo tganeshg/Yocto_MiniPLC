@@ -4,6 +4,7 @@
  * conflicting libmodbus symbol declarations.
  */
 
+#include <errno.h>
 #include <modbus/modbus.h>
 #include "libmodbus_bridge.h"
 
@@ -60,6 +61,19 @@ int lmb_read_bits(void *ctx, int addr, int nb, uint8_t *dest)
 int lmb_read_input_bits(void *ctx, int addr, int nb, uint8_t *dest)
 {
     return modbus_read_input_bits((modbus_t *)ctx, addr, nb, dest);
+}
+
+lmb_err_t lmb_error_kind(int err)
+{
+    switch (err) {
+    case EMBXGPATH:             /* gateway: no path to / no answer from the unit */
+    case EMBXGTAR:
+        return LMB_ERR_NO_UNIT;
+    case ETIMEDOUT:
+        return LMB_ERR_TIMEOUT;
+    default:
+        return err > MODBUS_ENOBASE && err < EMBXGPATH ? LMB_ERR_REFUSED : LMB_ERR_LINK;
+    }
 }
 
 const char *lmb_strerror(int errnum)

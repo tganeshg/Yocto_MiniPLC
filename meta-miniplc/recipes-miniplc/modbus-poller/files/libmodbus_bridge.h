@@ -1,6 +1,6 @@
 /**
  * @file libmodbus_bridge.h
- * Thin shim so modbus.c can call libmodbus without name conflicts.
+ * Thin shim so modbus_master.c can call libmodbus without name conflicts.
  * (libmodbus exports modbus_connect/modbus_read_registers with different
  *  signatures than our own wrapper API.)
  */
@@ -21,6 +21,15 @@ int         lmb_read_registers(void *ctx, int addr, int nb, uint16_t *dest);    
 int         lmb_read_input_registers(void *ctx, int addr, int nb, uint16_t *dest); /* FC04 input   */
 int         lmb_read_bits(void *ctx, int addr, int nb, uint8_t *dest);             /* FC01 coils   */
 int         lmb_read_input_bits(void *ctx, int addr, int nb, uint8_t *dest);       /* FC02 discrete*/
+/* What an errno left by lmb_connect() / lmb_read_*() means. */
+typedef enum {
+    LMB_ERR_LINK = 0,    /* connection broken or garbled */
+    LMB_ERR_TIMEOUT,     /* no answer in time */
+    LMB_ERR_NO_UNIT,     /* a gateway says this unit does not answer */
+    LMB_ERR_REFUSED      /* the device answered with an exception */
+} lmb_err_t;
+lmb_err_t lmb_error_kind(int err);
+
 const char *lmb_strerror(int errnum);
 
 #endif /* LIBMODBUS_BRIDGE_H */

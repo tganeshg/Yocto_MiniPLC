@@ -3,13 +3,13 @@
  *
  * Backed by the firmware REST server (plc-firmware):
  *   GET  /api/config/modbus/master         -> { connection:{...}, reads:[...] }
- *   POST /api/config/modbus/master         (same shape) -> 204, restarts HMI
- *   GET  /api/config/modbus/master/status  -> { connected, enabled,
+ *   POST /api/config/modbus/master         (same shape) -> 204, restarts modbus-poller
+ *   GET  /api/config/modbus/master/status  -> { connected, enabled, pollerRunning,
  *                                               errorCount, successCount,
  *                                               lastUpdateSec }
  *
- * The master itself runs in the HMI process; the REST server (firmware) and
- * the HMI share state through the register pool, so `status` is live even
+ * The master is its own process (modbus-poller); it and the REST server
+ * (firmware) share state through the register pool, so `status` is live even
  * though a different process owns the socket.
  *
  * Config document shape:
@@ -179,7 +179,7 @@ export async function getMasterConfig() {
 
 /**
  * Persist the master config. Firmware validates, writes the file and restarts
- * the HMI, so the new config takes effect within a couple of seconds. Returns
+ * the poller, so the new config takes effect within a couple of seconds. Returns
  * nothing on success; throws ApiError on a non-2xx response (e.g. a validation
  * failure, whose body carries `{ error }`).
  */
@@ -198,6 +198,7 @@ export async function getMasterStatus() {
         status: {
           connected:     !!d.connected,
           enabled:       !!d.enabled,
+          pollerRunning: d.pollerRunning !== false,
           errorCount:    Number(d.errorCount ?? 0),
           successCount:  Number(d.successCount ?? 0),
           lastUpdateSec: Number(d.lastUpdateSec ?? 0),
@@ -209,4 +210,14 @@ export async function getMasterStatus() {
   } catch {
     return { status: { ...DEMO_STATUS }, source: "demo" };
   }
+}
+
+/* ---- status badge ------------------------------------------------------- */
+
+/** Same rules as dlmsBadge(): a poller that is not running is never "connected". */
+export function modbusBadge(st) {
+  if (st?.connected) return { state: "ok", text: "Connected" };
+  if (st?.enabled && st.pollerRunning === false) return { state: "err", text: "Poller not running" };
+  if (st?.enabled) return { state: "err", text: "Disconnected" };
+  return { state: "warn", text: "Disabled" };
 }

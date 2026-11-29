@@ -25,6 +25,7 @@ add_executable(plc_firmware
     core/plc_engine.c
     core/ntp_watch.c
     core/tag_registry.c
+    modbus_config.c
     ladder/ladder_vm.c
     io/gpio_gpiod.c
     project/project_store.c

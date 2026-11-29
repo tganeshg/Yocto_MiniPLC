@@ -190,8 +190,7 @@ export function dlmsBadge(st) {
 
 /**
  * Decode a value dlms-poller mirrored into the pool. The DLMS master uses the
- * pool's native typed layout: multi-word values are stored LOW word first
- * (unlike the Modbus master's hi-word-first ABCD mirror).
+ * pool's native typed layout: multi-word values are stored LOW word first.
  * @param {number[]} w  16-bit words starting at the entry's pool address
  * @returns {number|bigint|null}
  */

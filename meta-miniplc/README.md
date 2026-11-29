@@ -54,6 +54,8 @@ meta-miniplc/
 ├── recipes-miniplc/
 │   ├── libmdcu-pool/                           Shared 50k×16-bit register pool recipe
 │   ├── miniplc-hmi/                            LVGL touchscreen UI recipe
+│   ├── modbus-poller/                          Modbus TCP/RTU master process (only libmodbus binary)
+│   ├── modbus-common/, driver-common/          settings parser / process frame shared by the drivers
 │   ├── dlms-poller/                            DLMS/COSEM meter poller process (only Gurux/GPL binary)
 │   ├── dlms-common/                            DLMS config parser shared by poller + HMI
 │   ├── plc-firmware/                           REST API + ladder runtime recipe
@@ -74,11 +76,12 @@ meta-miniplc/
 | `libmdcu-pool`  | `libmdcu_pool.so` — shared 50k×16-bit register pool        |
 | `plc-firmware`  | C/C++ REST API + ladder-logic VM (civetweb on :5080)      |
 | `miniplc-hmi`   | LVGL 9.4.0 touchscreen app (`/usr/bin/miniplc-hmi`)        |
+| `modbus-poller` | Modbus TCP/RTU master                                     |
 | `dlms-poller`   | DLMS/COSEM meter poller; links GPL-2.0 Gurux              |
 | `mini-plc-web`  | React/Vite SPA served by nginx at `/`                     |
 
 `libmdcu-pool` is the shared register pool that `plc-firmware`, `miniplc-hmi`
-and `dlms-poller` link against as the single source of truth. The React
+`modbus-poller` and `dlms-poller` link against as the single source of truth. The React
 source for `mini-plc-web` now lives in-layer at `recipes-miniplc/web/`;
 the recipe ships a pre-built `web-dist.tar.gz` regenerated from it
 (`npm ci && npm run build`, then tar `dist/`).

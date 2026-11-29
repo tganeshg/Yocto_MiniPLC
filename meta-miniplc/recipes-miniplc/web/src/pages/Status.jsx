@@ -13,14 +13,14 @@
  *
  * LIVE: the master config comes from getMasterConfig(); poll counters from
  * usePoll(getMasterStatus); pool register values from getRegs() over the span
- * covering every read entry. Each entry is decoded from its canonical ABCD
- * pool words (the HMI already applied wordOrder at poll time). The API layer
+ * covering every read entry. Each entry is decoded from its low-word-first
+ * pool words (the poller already applied wordOrder). The API layer
  * falls back to demo data when the device is unreachable and reports it via a
  * `source` flag, which we surface as a badge.
  */
 
 import { useEffect, useState } from "react";
-import { getMasterConfig, getMasterStatus } from "../api/modbus.js";
+import { modbusBadge, getMasterConfig, getMasterStatus } from "../api/modbus.js";
 import { getDlmsConfig, getDlmsStatus, DT as DLMS_DT, decodeWords, dlmsBadge } from "../api/dlms.js";
 import { getRegs } from "../api/regs.js";
 import { isModbusConfigured, isDlmsConfigured } from "../domain/protocols.js";
@@ -71,13 +71,12 @@ function entryWords(e) {
 }
 
 // ---- decode ---------------------------------------------------------------
-// The pool stores canonical ABCD (big-endian, hi-word/hi-byte first): the HMI
-// already applied wordOrder at poll time. So display decode is plain
-// big-endian --- no wordOrder needed here.
+// The pool stores every value low word first (the poller already applied
+// wordOrder), so the words are reversed here into a big-endian view.
 function wordsToView(words) {
   const buf = new ArrayBuffer(words.length * 2);
   const dv = new DataView(buf);
-  words.forEach((w, i) => dv.setUint16(i * 2, w & 0xffff, false)); // big-endian
+  words.forEach((w, i) => dv.setUint16((words.length - 1 - i) * 2, w & 0xffff, false));
   return dv;
 }
 
@@ -100,8 +99,8 @@ function decodeScalar(dtId, words) {
 function decodeString(words, len) {
   let s = "";
   for (const w of words) {
+    s += String.fromCharCode(w & 0xff);          // first character in the low byte
     s += String.fromCharCode((w >> 8) & 0xff);
-    s += String.fromCharCode(w & 0xff);
   }
   if (len) s = s.slice(0, len);
   return s.replace(/\0+$/, "").replace(/\s+$/, "");
@@ -241,9 +240,7 @@ function dlmsSpan(reads) {
 
 // ---- Modbus master section -----------------------------------------------
 function ModbusMasterSection({ conn, status, reads, deviceEpoch }) {
-  let badge = { state: "warn", text: "Disabled" };
-  if (status.connected) badge = { state: "ok", text: "Connected" };
-  else if (status.enabled) badge = { state: "err", text: "Disconnected" };
+  const badge = modbusBadge(status);
 
   const total = (status.successCount ?? 0) + (status.errorCount ?? 0);
   const rate = total > 0 ? ((status.successCount / total) * 100).toFixed(1) + "%" : "\u2014";

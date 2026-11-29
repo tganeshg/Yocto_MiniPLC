@@ -9,7 +9,7 @@ refuses, files changed by hand or damaged, user edits, and live values with
 quality (a small helper, tag_poke, plays the driver). No meter or simulator is
 needed: connections are saved disabled. The Pi's settings are restored at the end.
 
-Needs: ssh to the Pi, and the cross compiler from `bitbake libmdcu-pool`.
+Needs: ssh to the Pi, and a cross compiler left by BitBake in some work directory.
 Env: PI_IP (default 10.42.0.252). Pure stdlib.
 """
 import copy
@@ -127,8 +127,12 @@ def refuse(path, name, doc, must_say):
 
 
 def build_poke(out):
-    w = sorted(glob.glob(str(LAYER.parent / "build/tmp/work/arm1176*/libmdcu-pool/*")))[-1] + "/"
-    cc = w + "recipe-sysroot-native/usr/bin/arm-poky-linux-gnueabi/arm-poky-linux-gnueabi-gcc"
+    tail = "recipe-sysroot-native/usr/bin/arm-poky-linux-gnueabi/arm-poky-linux-gnueabi-gcc"
+    cc = glob.glob(str(LAYER.parent / "build/tmp/work/arm1176*/*/*" / tail))
+    if not cc:
+        raise SystemExit("no cross compiler; run 'bitbake -c compile -f libmdcu-pool' first")
+    cc = cc[0]
+    w = cc[:-len(tail)]
     pool = LAYER / "recipes-miniplc/libmdcu-pool/files"
     subprocess.run([cc, f"--sysroot={w}recipe-sysroot", "-mcpu=arm1176jzf-s", "-mfpu=vfp", "-mfloat-abi=hard",
                     "-O2", "-std=gnu11", f"-I{pool}", "-o", out, str(LAYER / "tests/tags/tag_poke.c"),
@@ -149,7 +153,7 @@ def main():
         ssh("cd /etc/plc; rm -f " + " ".join(FILES) + "; cp -p /tmp/tags-backup/* /etc/plc/ 2>/dev/null; "
             "rm -rf /tmp/tags-backup /tmp/tag_poke; "
             "/etc/init.d/dlms-poller restart </dev/null >/dev/null 2>&1; "
-            "/etc/init.d/miniplc-hmi restart </dev/null >/dev/null 2>&1")
+            "/etc/init.d/modbus-poller restart </dev/null >/dev/null 2>&1")
         print("\n(restored the Pi's settings)")
     print(f"\n{'ALL PASS' if fails == 0 else str(fails) + ' FAILED'}")
     return 0 if fails == 0 else 1

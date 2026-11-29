@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Build and run the libmdcu-pool tests (pool_lock_test.c, tag_test.c) on this PC,
-# and with PI_IP set also on the Pi (cross-compiled with the toolchain from the
-# libmdcu-pool work directory; run `bitbake libmdcu-pool` once). They use their
+# and with PI_IP set also on the Pi (cross-compiled with the toolchain BitBake left
+# in the work directory of some recipe). They use their
 # own shared-memory segments, so the services on the Pi are not touched; the CPU
 # is busy for about a minute.
 set -euo pipefail
@@ -20,9 +20,9 @@ for t in "${TESTS[@]}"; do
 done
 [ -n "${PI_IP:-}" ] || exit $rc
 
-W="$(ls -d "$LAYER"/../build/tmp/work/arm1176*/libmdcu-pool/*/ 2>/dev/null | tail -1)"
-CC="$W/recipe-sysroot-native/usr/bin/arm-poky-linux-gnueabi/arm-poky-linux-gnueabi-gcc"
-[ -x "$CC" ] || { echo "no cross compiler; run 'bitbake libmdcu-pool' first" >&2; exit 64; }
+CC="$(ls "$LAYER"/../build/tmp/work/arm1176*/*/*/recipe-sysroot-native/usr/bin/arm-poky-linux-gnueabi/arm-poky-linux-gnueabi-gcc 2>/dev/null | head -1)"
+[ -x "$CC" ] || { echo "no cross compiler; run 'bitbake -c compile -f libmdcu-pool' first" >&2; exit 64; }
+W="${CC%%/recipe-sysroot-native/*}"
 O=(-o UserKnownHostsFile=/tmp/known_hosts_pi -o StrictHostKeyChecking=no -o BatchMode=yes)
 echo "######## on the Pi ($PI_IP)"
 for t in "${TESTS[@]}"; do

@@ -3,13 +3,11 @@
 
 #define MINIPLC_CONFIG_FILE      "/etc/plc/config.json"
 #define MINIPLC_PROGRAM_BIN      "/etc/plc/program.bin"
-/* Modbus master config, shared with the HMI (which owns the master). REST
- * writes it on POST; the HMI reads it on start. JSON poll-list document:
+/* Modbus master config. REST writes it on POST; modbus-poller reads it on start. JSON poll-list document:
  *   { "connection": { enabled, ip, port, pollMs },
  *     "reads": [ { id, name, enabled, unitId, fn, address, dataType,
  *                  quantity, wordOrder, multiplier, poolAddress }, ... ] }
- * See mb_load_config()/mb_save_config() in the HMI and the modbus master
- * handlers in api/rest_api.c. */
+ * Parsed by modbus-common/modbus_config.c. */
 #define MINIPLC_MODBUS_MASTER_CFG "/etc/plc/modbus_master.json"
 /* DLMS/COSEM master (client) config, read by dlms-poller and the HMI's dlms_view:
  *   { "connection": { enabled, ip, port, clientAddress, serverAddress,

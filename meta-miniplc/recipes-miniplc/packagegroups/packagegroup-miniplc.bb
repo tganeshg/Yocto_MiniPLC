@@ -21,6 +21,7 @@ RDEPENDS:${PN} = "\
     plc-firmware \
     miniplc-hmi \
     dlms-poller \
+    modbus-poller \
     mini-plc-web \
     nginx \
     unzip \

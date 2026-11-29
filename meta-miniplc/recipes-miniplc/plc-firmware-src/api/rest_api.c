@@ -141,7 +141,7 @@ struct json_object *rest_read_json(struct mg_connection *conn, long long max)
     return root;
 }
 
-/* Restart the HMI so it reloads its on-disk config (Modbus master, etc.).
+/* Restart the HMI so it reloads its on-disk config.
  * The shipped image is sysvinit + busybox (no systemctl), so prefer the
  * init script; fall back to systemctl for systemd-based images. Non-blocking
  * semantics: the caller has already replied by the time the HMI cycles. */
@@ -164,6 +164,27 @@ static void restart_service(const char *svc)
     else
         snprintf(cmd, sizeof(cmd), "systemctl try-restart %s.service 2>/dev/null", svc);
     (void)system(cmd);
+}
+
+/* Is a poller process running? The flags it left in the pool are only valid while
+ * it keeps refreshing its liveness stamp (see mdcu_regmap.h). */
+static int poller_alive(uint32_t stamp_reg, uint32_t max_sec)
+{
+    struct timespec ts;
+    uint32_t seen = mdcu_get_u32(stamp_reg);
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return seen != 0 && (uint32_t)ts.tv_sec - seen <= max_sec;
+}
+
+/* connection.enabled of a saved settings file. */
+static int config_enabled(const char *path)
+{
+    struct json_object *doc = json_object_from_file(path), *c = NULL, *en = NULL;
+    int on = doc && json_object_object_get_ex(doc, "connection", &c) &&
+             json_object_is_type(c, json_type_object) &&
+             json_object_object_get_ex(c, "enabled", &en) && json_object_get_boolean(en);
+    if (doc) json_object_put(doc);
+    return on;
 }
 
 static int miniplc_save_post_body(struct mg_connection *conn, const char *path)
@@ -519,13 +540,13 @@ static int handle_config(struct mg_connection *conn, void *cbdata)
  *                  "length":int(chars, string only),
  *                  "enum":str("0:Off;1:Run;2:Fault", display-only),
  *                  "multiplier":double, "poolAddress":int }, ... ] }
- * POST validates the whole document, rewrites the file, and restarts the HMI
- * so mb_load_config() picks it up. */
+ * POST validates the whole document, rewrites the file, and restarts
+ * modbus-poller so that it loads it. */
 #define MBM_DEF_PORT    502
 #define MBM_DEF_POLLMS  1000
 #define MBM_MAX_READS   64
 
-/* Accept only characters valid in a dotted IPv4 or a short hostname. The HMI's
+/* Accept only characters valid in a dotted IPv4 or a short hostname. The poller's
  * ip field is char[16], so cap at 15. */
 static int mbm_host_ok(const char *s)
 {
@@ -871,8 +892,8 @@ static int handle_modbus_master_post(struct mg_connection *conn, void *cbdata)
     (void)tag_registry_rebuild();
     json_object_put(root);
 
-    /* Apply: restart the HMI so mb_load_config() picks up the new file. */
-    restart_hmi();
+    /* Apply: restart the poller so that it loads the new file. */
+    restart_service("modbus-poller");
 
     send_empty(conn, 204);
     return 204;
@@ -905,16 +926,23 @@ static int handle_modbus_master_status(struct mg_connection *conn, void *cbdata)
 
     uint16_t flags = 0;
     uint32_t errs = 0, ok = 0, last = 0;
+    int alive = 0;
     if (mdcu_pool_is_open()) {
+        alive = poller_alive(MDCU_SYS_MBM_ALIVE_SEC, MDCU_SYS_MBM_ALIVE_MAX_SEC);
         flags = mdcu_get_u16(MDCU_SYS_MBM_FLAGS);
         errs  = mdcu_get_u32(MDCU_SYS_MBM_ERRORS);
         ok    = mdcu_get_u32(MDCU_SYS_MBM_SUCCESS);
         last  = mdcu_get_u32(MDCU_SYS_MBM_LASTUPD_SEC);
     }
 
+    /* A poller that isn't running can't vouch for its flags; then the saved
+     * config says what should be. */
+    int enabled = alive ? (flags & MDCU_SYS_MBM_FLAG_ENABLED) != 0
+                        : config_enabled(MINIPLC_MODBUS_MASTER_CFG);
     json_object *o = json_object_new_object();
-    json_object_object_add(o, "connected",     json_object_new_boolean((flags & MDCU_SYS_MBM_FLAG_CONNECTED) != 0));
-    json_object_object_add(o, "enabled",       json_object_new_boolean((flags & MDCU_SYS_MBM_FLAG_ENABLED) != 0));
+    json_object_object_add(o, "connected",     json_object_new_boolean(alive && (flags & MDCU_SYS_MBM_FLAG_CONNECTED) != 0));
+    json_object_object_add(o, "pollerRunning", json_object_new_boolean(alive));
+    json_object_object_add(o, "enabled",       json_object_new_boolean(enabled));
     json_object_object_add(o, "errorCount",    json_object_new_int64((int64_t)errs));
     json_object_object_add(o, "successCount",  json_object_new_int64((int64_t)ok));
     json_object_object_add(o, "lastUpdateSec", json_object_new_int64((int64_t)last));
@@ -1216,16 +1244,6 @@ static int handle_dlms_master(struct mg_connection *conn, void *cbdata)
     return 405;
 }
 
-/* Is the poller process running? The flags it left in the pool are only valid
- * while it keeps refreshing its liveness stamp (see mdcu_regmap.h). */
-static int dlm_poller_alive(void)
-{
-    struct timespec ts;
-    uint32_t seen = mdcu_get_u32(MDCU_SYS_DLM_ALIVE_SEC);
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return seen != 0 && (uint32_t)ts.tv_sec - seen <= MDCU_SYS_DLM_ALIVE_MAX_SEC;
-}
-
 static int handle_dlms_master_status(struct mg_connection *conn, void *cbdata)
 {
     (void)cbdata;
@@ -1239,7 +1257,7 @@ static int handle_dlms_master_status(struct mg_connection *conn, void *cbdata)
     uint32_t errs = 0, ok = 0, last = 0;
     int alive = 0;
     if (mdcu_pool_is_open()) {
-        alive = dlm_poller_alive();
+        alive = poller_alive(MDCU_SYS_DLM_ALIVE_SEC, MDCU_SYS_DLM_ALIVE_MAX_SEC);
         flags = mdcu_get_u16(MDCU_SYS_DLM_FLAGS);
         errs  = mdcu_get_u32(MDCU_SYS_DLM_ERRORS);
         ok    = mdcu_get_u32(MDCU_SYS_DLM_SUCCESS);
@@ -1247,15 +1265,8 @@ static int handle_dlms_master_status(struct mg_connection *conn, void *cbdata)
     }
     /* A poller that isn't running (perhaps never started) can't vouch for its
      * "enabled" flag either; then the saved config says what should be. */
-    int enabled = (flags & MDCU_SYS_DLM_FLAG_ENABLED) != 0;
-    if (!alive) {
-        struct json_object *doc = dlm_load_doc(), *c = NULL, *en = NULL;
-        enabled = doc && json_object_object_get_ex(doc, "connection", &c) &&
-                  json_object_is_type(c, json_type_object) &&
-                  json_object_object_get_ex(c, "enabled", &en) &&
-                  json_object_get_boolean(en);
-        if (doc) json_object_put(doc);
-    }
+    int enabled = alive ? (flags & MDCU_SYS_DLM_FLAG_ENABLED) != 0
+                        : config_enabled(MINIPLC_DLMS_MASTER_CFG);
     json_object *o = json_object_new_object();
     json_object_object_add(o, "connected",     json_object_new_boolean(alive && (flags & MDCU_SYS_DLM_FLAG_CONNECTED) != 0));
     json_object_object_add(o, "pollerRunning", json_object_new_boolean(alive));

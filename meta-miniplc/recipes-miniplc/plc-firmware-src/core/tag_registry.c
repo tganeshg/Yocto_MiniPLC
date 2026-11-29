@@ -5,6 +5,7 @@
 #include "tag_registry.h"
 #include "paths.h"
 #include "dlms_origin.h"
+#include "modbus_config.h"
 
 #include <mdcu_pool.h>
 #include <mdcu_regmap.h>
@@ -286,41 +287,33 @@ static uint32_t from_dlms(struct json_object *doc, rtag_t *out, uint32_t max)
 
 static uint32_t from_modbus(struct json_object *doc, rtag_t *out, uint32_t max)
 {
+    static mb_read_t r[MODBUS_MAX_READS];         /* s_lock is held */
+    mb_conn_t conn;
     char dev[TAG_DEVICE_LEN], name[NAME_MAX_LEN + 1];
+    int cnt = 0;
     device_of(doc, TAG_MODBUS_DEVICE, dev);
-    uint32_t poll = poll_of(doc, 1000), n = 0;
-    struct json_object *arr = get_obj(doc, "reads", json_type_array);
-    size_t cnt = arr ? json_object_array_length(arr) : 0;
-    for (size_t i = 0; i < cnt && n < max; i++) {
-        struct json_object *e = json_object_array_get_idx(arr, i);
-        const char *fn = get_str(e, "fn", "");
-        int type = type_of(get_str(e, "dataType", NULL));
-        if (!json_object_is_type(e, json_type_object) || type < 0 || !fn[0])
-            continue;
-        const char *label = get_str(e, "name", "");
-        int unit = get_int(e, "unitId", 1), addr = get_int(e, "address", 0);
-        bool reg_bit = type == MDCU_TT_BOOL && strcmp(fn, "coil") && strcmp(fn, "discrete");
+    mbc_parse(doc, &conn, r, MODBUS_MAX_READS, &cnt);
+    uint32_t poll = conn.poll_ms > 3600000U ? 3600000U : conn.poll_ms, n = 0;
+    for (int i = 0; i < cnt && n < max; i++) {
+        const mb_read_t *e = &r[i];
+        static const char *const fn[] = { "coil", "discrete", "input", "holding" };
         char where[64], bit[8] = "", un[16] = "";
-        if (unit != 1) snprintf(un, sizeof(un), "u%d ", unit);
-        if (reg_bit)   snprintf(bit, sizeof(bit), " b%d", get_int(e, "bit", 0) & 15);
-        snprintf(where, sizeof(where), "%s%.10s %d%s", un, fn, addr, bit);
-        slug(label, name);
+        if (e->unit_id != 1) snprintf(un, sizeof(un), "u%u ", e->unit_id);
+        if (e->dtype == MB_DT_BOOL && !mb_fn_is_bit(e->fn)) snprintf(bit, sizeof(bit), " b%u", e->bit_index);
+        snprintf(where, sizeof(where), "%s%s %u%s", un, fn[e->fn], e->address, bit);
+        slug(e->name, name);
         if (!name[0]) slug(where, name);
 
         rtag_t *t = &out[n++];
         tag_init(t, dev, name, "modbus", poll);
-        copy_text(t->d.label, sizeof(t->d.label), label[0] ? label : where);
-        t->d.type    = (uint8_t)type;
-        t->d.address = (uint32_t)get_int(e, "poolAddress", MDCU_RNG_R_BASE);
-        if (type == MDCU_TT_STR) {
-            int len = get_int(e, "length", 0);
-            t->d.str_words = (uint16_t)(len < 1 ? 0 : (len + 1) / 2);
-        } else {
-            int q = get_int(e, "quantity", 1);
-            t->d.count = (uint16_t)(q < 1 ? 1 : q > 2000 ? 2000 : q);
-            if (type != MDCU_TT_BOOL) t->d.scale = get_num(e, "multiplier", 1.0);
-        }
-        t->enabled = get_bool(e, "enabled", true);
+        copy_text(t->d.label, sizeof(t->d.label), e->name[0] ? e->name : where);
+        t->d.type    = (uint8_t)mb_tag_type(e->dtype);
+        t->d.address = e->pool_address;
+        t->d.count   = e->quantity;
+        t->d.origin  = mbc_origin(&conn, e);
+        if (e->dtype == MB_DT_STR) t->d.str_words = (uint16_t)mb_elem_regs(e);
+        else if (e->dtype != MB_DT_BOOL) t->d.scale = e->multiplier;
+        t->enabled   = e->enabled;
     }
     return n;
 }

@@ -116,10 +116,9 @@ Out-of-band integration tests live in `meta-miniplc/tests/` and run on the
 dev host against real hardware over SSH — there is no unit-test suite.
 
 ```bash
-python3 meta-miniplc/tests/modbus/run_phase1_test.py
+PI_IP=10.42.0.252 python3 meta-miniplc/tests/modbus/run_modbus_test.py   # Modbus TCP end to end, with faults
+python3 meta-miniplc/tests/modbus/modbus_sim.py --live                   # demo device on port 5020
 ```
-
-(Caution: that Phase 1 test is stale — Modbus config now lives in `/etc/plc/modbus_master.json`.)
 
 DLMS has a host-only test that needs no Pi — it builds the real `dlms-poller`
 code + Gurux bridge natively and runs it against a simulator:
@@ -136,11 +135,9 @@ PI_IP=10.42.0.252 meta-miniplc/tests/pool/run_pool_test.sh        # register poo
 python3 meta-miniplc/tests/tags/run_tags_api_test.py             # tag registry and REST on the Pi
 ```
 
-The Modbus test spins a pymodbus TCP slave on the host (`modbus_sim.py`, seeds
-registers R0..R9), writes `/tmp/modbus_config.txt` on the Pi over SSH,
-restarts `miniplc-hmi`, and scrapes `/var/log/miniplc-hmi.log` to assert
-connect + correct register values. Override target with `PI_IP`, `HOST_IP`,
-`SIM_PORT`, `PI_SERIAL` env vars.
+The Modbus test runs its own simulator (pure standard library) that can also
+misbehave, saves settings over REST and checks `/api/tags/values`. Override with
+`PI_IP`, `HOST_IP`, `SIM_PORT`.
 
 ## Architecture
 
@@ -148,7 +145,7 @@ connect + correct register values. Override target with `PI_IP`, `HOST_IP`,
 
 `meta-miniplc` sits on top of `meta-raspberrypi` at `BBFILE_PRIORITY = 20`
 (above meta-oe's 6 and meta-raspberrypi's 9), so its bbappends and the
-higher-versioned `lvgl_9.4.0.bb` win cleanly over upstream. Five product
+higher-versioned `lvgl_9.4.0.bb` win cleanly over upstream. Six product
 recipes, tied together by `packagegroup-miniplc.bb`:
 
 | Recipe | Builds | Source |
@@ -157,6 +154,7 @@ recipes, tied together by `packagegroup-miniplc.bb`:
 | `plc-firmware` | REST API + ladder-logic VM (civetweb, port 5080) | `recipes-miniplc/plc-firmware-src/` |
 | `miniplc-hmi` | LVGL 9.4.0 touchscreen app (`/usr/bin/miniplc-hmi`) | `recipes-miniplc/miniplc-hmi/files/` |
 | `dlms-poller` | Standalone DLMS/COSEM meter poller (`/usr/bin/dlms-poller`) — the **only** binary that links Gurux (GPL-2.0) | `recipes-miniplc/dlms-poller/files/` + shared parser in `recipes-miniplc/dlms-common/` |
+| `modbus-poller` | Standalone Modbus TCP/RTU master (`/usr/bin/modbus-poller`), the only binary that links libmodbus | `recipes-miniplc/modbus-poller/files/` + shared parser in `recipes-miniplc/modbus-common/` |
 | `mini-plc-web` | React/Vite SPA served by nginx at `/` | `recipes-miniplc/web/` (source) → packaged as pre-built `web-dist.tar.gz` |
 
 ### Data flow
@@ -165,8 +163,8 @@ recipes, tied together by `packagegroup-miniplc.bb`:
 50,000×16-bit register pool that `plc-firmware`, `miniplc-hmi` and
 `dlms-poller` link against directly (not over a socket). Layout is defined in
 `mdcu_regmap.h`. The ladder VM does **not** use it yet: it has its own register
-map (`plc-firmware-src/core/register_map.c`). Multi-word values differ by
-writer: DLMS is low word first (pool native), Modbus high word first.
+map (`plc-firmware-src/core/register_map.c`). Multi-word values are always low
+word first (strings low byte first), whatever byte order the device uses.
 
 ```
 Browser (:80) → nginx → /api/*  → plc-firmware (civetweb :5080)
@@ -180,8 +178,10 @@ Browser (:80) → nginx → /api/*  → plc-firmware (civetweb :5080)
 
 Touchscreen (miniplc-hmi, LVGL, DRM-first display init)
   └─ menu.c tabs: Overview / PLC / Protocols (Modbus) / DLMS / IoT / Settings / About
-       Modbus master runs inside the HMI; DLMS is shown via dlms_view
+       Modbus and DLMS are only shown (modbus_view, dlms_view)
        (config file + pool), never by linking the poller
+
+modbus-poller (own process) polls Modbus devices -> tags + MDCU_SYS_MBM_* status
 
 dlms-poller (own process, GPL-2.0 because it links Gurux)
   └─ polls the meter → writes values + MDCU_SYS_DLM_* status + meter id to the pool
@@ -211,7 +211,7 @@ tag has one writer, its driver. When the shared-memory layout changes, bump
 Third-party C libraries whose public symbols would clash with this
 codebase's own naming (e.g. libmodbus's `modbus_*` vs. this project's
 `mb_*` API) are wrapped in a thin `<lib>_bridge.c/h` shim rather than
-renaming either side. See `libmodbus_bridge.c/h` in `miniplc-hmi/files/`;
+renaming either side. See `libmodbus_bridge.c/h` in `modbus-poller/files/`;
 DLMS uses the same pattern in `dlms-poller/files/dlms_gurux_bridge.c/h`
 against gurux.dlms.c (recipe: `recipes-protocols/gurux-dlms/`; GPL-2.0-only,
 unlike the rest of the layer — see PLAN.md).
@@ -226,7 +226,7 @@ devices, never the other way around). Priority order: Modbus TCP first
 
 Protocol and device config lives in `/etc/plc/` (`modbus_master.json`,
 `dlms_master.json` mode 0600, `ntp.json`, `tags.json`). `plc-firmware` validates and writes
-it via REST, then restarts the consumer: the HMI for Modbus, `dlms-poller` for
+it via REST, then restarts the consumer: `modbus-poller` for Modbus, `dlms-poller` for
 DLMS, chronyd for NTP (`/etc/chrony.conf` is generated from `ntp.json`). The
 time zone is `/etc/localtime` + `/etc/timezone`. The HMI theme is still in
 `/tmp/theme.txt` (volatile).

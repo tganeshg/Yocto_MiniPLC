@@ -42,11 +42,10 @@
 /* Heartbeat counter, u16 at SYS+6 (bumped every HMI tick) */
 #define MDCU_SYS_HEARTBEAT        (MDCU_RNG_SYS_BASE + 6U)
 
-/* ---- Modbus master runtime status (writer: HMI modbus poller) ----
- * The Modbus TCP master lives in the HMI process; the REST server lives in the
- * firmware process. The HMI publishes its live counters into these SYS slots
- * every poll so the firmware can serve GET /api/config/modbus/master/status
- * straight from the shared pool. u32 slots are little-endian word order
+/* ---- Modbus master runtime status (writer: modbus-poller) ----
+ * The poller publishes its live counters into these SYS slots every poll so the
+ * firmware can serve GET /api/config/modbus/master/status straight from the
+ * shared pool. Only valid while MDCU_SYS_MBM_ALIVE_SEC (below) is recent. u32 slots are little-endian word order
  * (low word first), matching the other SYS u32 slots above. */
 /* Status flags, u16 at SYS+7: bit0 = link connected, bit1 = master enabled */
 #define MDCU_SYS_MBM_FLAGS        (MDCU_RNG_SYS_BASE + 7U)
@@ -86,5 +85,9 @@
  * value is 0 or older than MDCU_SYS_DLM_ALIVE_MAX_SEC. */
 #define MDCU_SYS_DLM_ALIVE_SEC      (MDCU_RNG_SYS_BASE + 38U)
 #define MDCU_SYS_DLM_ALIVE_MAX_SEC  10U
+
+/* Modbus poller liveness, u32 at SYS+40..41: same rules as MDCU_SYS_DLM_ALIVE_SEC. */
+#define MDCU_SYS_MBM_ALIVE_SEC      (MDCU_RNG_SYS_BASE + 40U)
+#define MDCU_SYS_MBM_ALIVE_MAX_SEC  10U
 
 #endif /* MDCU_REGMAP_H */

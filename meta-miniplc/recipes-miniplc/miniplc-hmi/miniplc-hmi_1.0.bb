@@ -1,22 +1,22 @@
 SUMMARY = "MiniPLC LVGL local HMI (framebuffer)"
-PR = "r18"
+PR = "r19"
 LICENSE = "MIT"
 LIC_FILES_CHKSUM = "file://${COMMON_LICENSE_DIR}/MIT;md5=0835ade698e0bcf8506ecda2f7b4f302"
 
-# dlms_config.c/.h (JSON parser only, no Gurux) are shared with the dlms-poller
-# recipe. They live in their own dir so nothing else there (e.g. another
+# dlms_config / modbus_config (JSON parsers only) are shared with the pollers.
+# They live in their own dirs so nothing else there (e.g. another
 # CMakeLists.txt) can shadow this recipe's files.
-FILESEXTRAPATHS:prepend := "${THISDIR}/../dlms-common:"
+FILESEXTRAPATHS:prepend := "${THISDIR}/../dlms-common:${THISDIR}/../modbus-common:"
 
 SRC_URI = "file://CMakeLists.txt \
            file://main.c \
            file://menu.c \
            file://menu.h \
            file://flexidon_logo.c \
-           file://modbus.c \
-           file://modbus.h \
-           file://libmodbus_bridge.c \
-           file://libmodbus_bridge.h \
+           file://modbus_view.c \
+           file://modbus_view.h \
+           file://modbus_config.c \
+           file://modbus_config.h \
            file://dlms_view.c \
            file://dlms_view.h \
            file://dlms_config.c \
@@ -36,10 +36,11 @@ inherit cmake systemd pkgconfig update-rc.d
 # xf86drmMode.h (lv_conf.h has LV_USE_LINUX_DRM=1), and that header
 # #include <drm.h> — which libdrm ships under .../libdrm/drm.h, not on
 # the default search path.  So we still need libdrm at build time.
-# DLMS is handled by the separate dlms-poller process (it owns the Gurux/GPL
-# link); the HMI only reads the pool + config, so no gurux-dlms here.
-DEPENDS += "lvgl libmodbus libdrm libmdcu-pool json-c"
-RDEPENDS:${PN} += "libmodbus libdrm libmdcu-pool json-c init-ifupdown dhcpcd iproute2"
+# Modbus and DLMS are handled by separate processes (dlms-poller owns the
+# Gurux/GPL link); the HMI only reads the pool + config, so neither libmodbus nor
+# gurux-dlms here.
+DEPENDS += "lvgl libdrm libmdcu-pool json-c"
+RDEPENDS:${PN} += "libdrm libmdcu-pool json-c init-ifupdown dhcpcd iproute2"
 
 # Same workaround the lvgl recipe uses for its own translation units.
 # Must go through OECMAKE_* so Ninja gets the -I on every compile.

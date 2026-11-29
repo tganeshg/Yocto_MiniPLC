@@ -60,7 +60,7 @@ static bool theme_dark = true;
 #define TILE_GAP          8
 #define TILE_PAD          8
 
-#define MODBUS_POLL_INTERVAL_MS 1000
+#define VIEW_UPDATE_SEC 1
 
 /* Device identity — placeholders until wired to firmware/API. */
 #define DEV_MODEL   "FXD-iX-R1"
@@ -152,7 +152,7 @@ static lv_obj_t *netcfg_dns2_ta    = NULL;
 static lv_obj_t *netcfg_status_lbl = NULL;
 static lv_obj_t *netcfg_keyboard   = NULL;
 
-static uint32_t modbus_last_poll_time = 0;
+static uint32_t last_update_time = 0;
 
 /* RTC scratch */
 time_t rawtime;
@@ -1021,13 +1021,14 @@ static void overview_proto_update(void)
     int n = 0;
 
     mb_conn_t mc;
-    if (mb_get_conn(&mc) == 0) {
-        int cfg = mb_read_count() > 0 || (mc.xport == MB_XPORT_RTU ? mc.serial_port[0] != '\0'
+    if (mv_get_conn(&mc) == 0) {
+        int cfg = mv_read_count() > 0 || (mc.xport == MB_XPORT_RTU ? mc.serial_port[0] != '\0'
                                                                     : mc.ip_address[0] != '\0');
         if (cfg) {
             snprintf(row[n].name, sizeof(row[n].name), "%s",
                      mc.xport == MB_XPORT_RTU ? "Modbus RTU" : "Modbus TCP");
-            if (mb_is_connected() && mc.enabled) { snprintf(row[n].st, sizeof(row[n].st), "Connected");  row[n].led = COL_LED_GREEN; }
+            if (mc.connected && mc.enabled) { snprintf(row[n].st, sizeof(row[n].st), "Connected");  row[n].led = COL_LED_GREEN; }
+            else if (mc.enabled && !mv_poller_running()) { snprintf(row[n].st, sizeof(row[n].st), "Poller stopped"); row[n].led = COL_LED_RED; }
             else if (mc.enabled)                 { snprintf(row[n].st, sizeof(row[n].st), "Connecting"); row[n].led = COL_LED_YELLOW; }
             else                                 { snprintf(row[n].st, sizeof(row[n].st), "Disabled");   row[n].led = COL_LED_OFF; }
             n++;
@@ -1162,14 +1163,17 @@ static void overview_update(void)
 static void protocols_update(void)
 {
     mb_conn_t conn;
-    if (mb_get_conn(&conn) != 0) return;
+    if (mv_get_conn(&conn) != 0) return;
 
     char buf[96];
 
     /* Status */
-    if (mb_is_connected() && conn.enabled) {
+    if (conn.connected && conn.enabled) {
         set_tile_value(&pr_status, "Connected");
         set_tile_led(&pr_status, COL_LED_GREEN);
+    } else if (conn.enabled && !mv_poller_running()) {
+        set_tile_value(&pr_status, "Poller stopped");
+        set_tile_led(&pr_status, COL_LED_RED);
     } else if (conn.enabled) {
         set_tile_value(&pr_status, "Connecting");
         set_tile_led(&pr_status, COL_LED_YELLOW);
@@ -1179,30 +1183,42 @@ static void protocols_update(void)
     }
 
     /* Target */
-    if (conn.ip_address[0])
+    if (conn.xport == MB_XPORT_RTU)
+        snprintf(buf, sizeof(buf), "%s", conn.serial_port);
+    else if (conn.ip_address[0])
         snprintf(buf, sizeof(buf), "%s:%u", conn.ip_address, conn.port);
     else
         snprintf(buf, sizeof(buf), "(no host)");
     set_tile_value(&pr_target, buf);
     {
-        int nr = mb_read_count();
+        int nr = mv_read_count();
         snprintf(buf, sizeof(buf), "%d read%s  poll %ums",
                  nr, nr == 1 ? "" : "s", (unsigned)conn.poll_ms);
         set_tile_subtitle(&pr_target, buf);
     }
 
-    /* First read entry preview: name + first pool word (mirrored by poller). */
+    /* First read entry preview: its value, or what is wrong with it. */
     {
         mb_read_t e;
         int shown = 0;
-        for (int i = 0; i < mb_read_count(); i++) {
-            if (mb_get_read(i, &e) == 0 && e.enabled) {
-                uint16_t v = mdcu_pool_is_open() ? mdcu_get_u16(e.pool_address) : 0;
-                snprintf(buf, sizeof(buf), "%s = %u", e.name[0] ? e.name : "read", v);
+        for (int i = 0; i < mv_read_count(); i++) {
+            if (mv_get_read(i, &e) == 0 && e.enabled) {
+                mdcu_tag_val_t v;
+                const char *nm = e.name[0] ? e.name : "read";
+                bool good = mv_get_value(i, &v) == 0 && v.quality == MDCU_Q_GOOD;
+                if (!good)
+                    snprintf(buf, sizeof(buf), "%s", nm);
+                else if (e.dtype == MB_DT_STR)
+                    snprintf(buf, sizeof(buf), "%s = %.40s", nm, v.str);
+                else if (e.dtype == MB_DT_BOOL)
+                    snprintf(buf, sizeof(buf), "%s = %s", nm, v.raw.u ? "ON" : "OFF");
+                else
+                    snprintf(buf, sizeof(buf), "%s = %.10g", nm, v.value);
                 set_tile_value(&pr_regs, buf);
-                snprintf(buf, sizeof(buf), "%s @P%u", mb_fn_label(e.fn), e.pool_address);
+                snprintf(buf, sizeof(buf), "%s @P%u%s", mb_fn_label(e.fn), e.pool_address,
+                         good ? "" : "  no valid value");
                 set_tile_subtitle(&pr_regs, buf);
-                set_tile_led(&pr_regs, mb_is_connected() ? COL_LED_GREEN : COL_LED_OFF);
+                set_tile_led(&pr_regs, good ? COL_LED_GREEN : COL_LED_OFF);
                 shown = 1;
                 break;
             }
@@ -1216,7 +1232,7 @@ static void protocols_update(void)
 
     /* Counters */
     modbus_data_t data;
-    if (mb_get_data(&data) == 0) {
+    if (mv_get_data(&data) == 0) {
         snprintf(buf, sizeof(buf), "%lu", (unsigned long)data.success_count);
         set_tile_value(&pr_success, buf);
         if (data.success_count > 0) set_tile_led(&pr_success, COL_LED_GREEN);
@@ -1702,12 +1718,9 @@ void menu_loop(void)
         }
 
         uint32_t now = (uint32_t)time(NULL);
-        if ((now - modbus_last_poll_time) >= (MODBUS_POLL_INTERVAL_MS / 1000)) {
-            /* Poll the Modbus master continuously so the pool stays fresh for
-             * every consumer, independent of which screen is visible. */
-            mb_poll_all();
-            /* DLMS is polled by the separate dlms-poller process; the HMI just
-             * reads its results from the pool (see dlms_view). */
+        if ((now - last_update_time) >= VIEW_UPDATE_SEC) {
+            /* Modbus and DLMS are polled by their own processes; the HMI just
+             * reads the results from the pool (see modbus_view, dlms_view). */
             /* Keep the SYS pool mirror (clock, uptime, heartbeat) fresh for
              * REST/web consumers on every tab, not just Overview. */
             sys_pool_update();
@@ -1718,7 +1731,7 @@ void menu_loop(void)
                 case mm_dlms_id:      dlms_update();      break;
                 default: break;
             }
-            modbus_last_poll_time = now;
+            last_update_time = now;
         }
 
         idle_time = lv_timer_handler();
@@ -1819,18 +1832,6 @@ static void ui_rebuild(void)
 void menu_create(void)
 {
     setvbuf(stdout, NULL, _IOLBF, 0);
-
-    mb_init();
-    {
-        mb_conn_t conn;
-        if (mb_get_conn(&conn) == 0 && conn.enabled) {
-            fprintf(stderr, "[MODBUS] auto-connect -> %s:%u (%d reads)\n",
-                    conn.ip_address, conn.port, mb_read_count());
-            /* Kick a first poll so the pool is populated before the UI paints;
-             * subsequent polls run from menu_loop() on the poll interval. */
-            mb_poll_all();
-        }
-    }
 
     /* DLMS is driven by the dlms-poller process; prime the read-only view so
      * the first paint has the config/pool state. */

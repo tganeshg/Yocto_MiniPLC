@@ -17,6 +17,7 @@ pkg_check_modules(GURUX REQUIRED gurux-dlms)
 
 add_executable(dlms-poller
     dlms_poller_main.c
+    driver_main.c
     dlms_master.c
     dlms_config.c
     dlms_gurux_bridge.c

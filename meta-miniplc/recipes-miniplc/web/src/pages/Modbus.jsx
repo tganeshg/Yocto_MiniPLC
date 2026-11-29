@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { getMasterConfig, saveMasterConfig, getMasterStatus } from "../api/modbus.js";
+import { getMasterConfig, saveMasterConfig, getMasterStatus, modbusBadge } from "../api/modbus.js";
 import { usePoll } from "../hooks/usePoll.js";
 
 /*
@@ -7,7 +7,7 @@ import { usePoll } from "../hooks/usePoll.js";
  *
  *   Master  the device polls external field devices (client).  LIVE: wired to
  *           the firmware REST server (GET/POST /api/config/modbus/master and
- *           .../status). The master runs in the HMI process; status is read
+ *           .../status). The master is the modbus-poller process; status is read
  *           back through the shared register pool.
  *   Slave   the device serves its register pool to a SCADA master (server).
  *           Still a design PREVIEW --- no firmware backing yet (Slice D).
@@ -21,8 +21,8 @@ import { usePoll } from "../hooks/usePoll.js";
 // metadata that consumers apply when displaying the value.
 //
 // The connection + poll table are LIVE: loaded from and saved to the firmware
-// REST server (GET/POST /api/config/modbus/master). Saving restarts the HMI so
-// its poller reloads the JSON config.
+// REST server (GET/POST /api/config/modbus/master). Saving restarts
+// modbus-poller so that it loads the new settings.
 
 // ---- Modbus domain vocabulary --------------------------------------------
 const FUNCTIONS = [
@@ -132,9 +132,7 @@ function MasterStatusCard() {
   const source = data?.source;
 
   // Derive the badge from connected/enabled.
-  let badge = { state: "warn", text: "Disabled" };
-  if (st?.connected) badge = { state: "ok", text: "Connected" };
-  else if (st?.enabled) badge = { state: "err", text: "Disconnected" };
+  const badge = modbusBadge(st);
 
   const total = (st?.successCount ?? 0) + (st?.errorCount ?? 0);
   const rate = total > 0 ? ((st.successCount / total) * 100).toFixed(1) + "%" : "\u2014";
@@ -405,7 +403,7 @@ function MasterTab() {
     try {
       await saveMasterConfig({ connection: conn, reads });
       setDirty(false);
-      // Firmware restarts the HMI; give it a moment, then reload the persisted
+      // Firmware restarts the poller; give it a moment, then reload the persisted
       // (normalized) config so the UI reflects exactly what's on disk.
       setTimeout(() => { load(); }, 2500);
     } catch (err) {
@@ -543,7 +541,7 @@ function MasterTab() {
               <button className="btn btn-outline-secondary btn-sm" disabled={saving} onClick={load}>Reload</button>
               {dirty && !saving && errs.length === 0 && <span className="text-warning small ms-1">Unsaved changes</span>}
               {errs.length > 0 && <span className="text-danger small ms-1">Fix pool range errors to save</span>}
-              {saving && <span className="text-secondary small ms-1">Applying — HMI restarting…</span>}
+              {saving && <span className="text-secondary small ms-1">Applying — poller restarting…</span>}
             </div>
             {saveErr && (
               <div className="alert alert-danger py-2 px-3 small mb-0 mt-2">

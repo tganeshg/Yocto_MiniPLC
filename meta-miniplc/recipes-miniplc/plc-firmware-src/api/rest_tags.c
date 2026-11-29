@@ -66,7 +66,7 @@ static struct json_object *value_json(const mdcu_tag_val_t *v)
 {
     if (v->type == MDCU_TT_BOOL || v->type == MDCU_TT_STR) return raw_json(v);
     if ((v->type == MDCU_TT_F32 || v->type == MDCU_TT_F64) && !isfinite(v->raw.f)) return NULL;
-    return num(v->value, 12);
+    return num(v->value, v->type == MDCU_TT_F32 ? 7 : 12);     /* what a float holds */
 }
 
 /* Device strings can hold any byte; JSON must stay valid text. */
