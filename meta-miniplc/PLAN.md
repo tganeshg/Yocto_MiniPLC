@@ -68,13 +68,20 @@ Touchscreen (LVGL HMI)
 | 2 | DLMS/COSEM master (`dlms-poller`) | ✅ DONE & VERIFIED ON HARDWARE against a simulated meter (2026-11-16); not yet tried against a real meter |
 | 3 | Protocol config REST in plc-firmware | ⚠️ PARTIAL — register-pool REST, `/api/config/modbus/master*` and `/api/config/dlms/master*` done & verified on hardware; NTP done; no protocol *data* endpoints (values are read via `/api/regs`) |
 | 4 | Web frontend wiring | ⚠️ PARTIAL — Modbus and **DLMS / COSEM** config pages live (DLMS: connection, readings editor with OBIS presets, live values decoded from the pool, status); other protocol pages are placeholders |
-| 5 | Yocto integration & build cleanup | partial — gurux-dlms + dlms-poller recipes done and in the packagegroup; no full image built since 2026-08-05 |
+| 5 | Yocto integration & build cleanup | partial — gurux-dlms + dlms-poller recipes done and in the packagegroup; full image built, flashed and tested 2026-11-29 |
 
 **Also landed (cross-cutting):** `libmdcu-pool` shared register pool
 recipe; HMI Overview redesign (device/gauges/network/protocol/Fieldbus
 cards); FlexiDon iX branding + logo on HMI header and web sidebar;
 **NTP / time sync** (chrony + REST config + web Settings page + HMI epoch
 pool mirror) — see the NTP section below.
+
+**Next phase:** tag model (on-device Unified Namespace), see
+`Docs/design/01-tag-model.md` (approved 2026-11-29).
+
+**Known bug (found 2026-11-29, not fixed yet):** the pool's global lock is unsafe
+with several writer processes: torn reads, and a writer killed mid-write hangs
+every multi-word reader until reboot. Reproduced on the Pi; fix is step 1 of that design.
 
 ---
 
@@ -490,7 +497,7 @@ tar -czf web-dist.tar.gz -C dist .
 | `recipes-miniplc/packagegroups/packagegroup-miniplc.bb` | `dlms-poller` (pulls `gurux-dlms`) + tzdata | ✅ builds |
 | `recipes-graphics/lvgl/lvgl_9.4.0.bb` | Verify `lv_conf.h` for both 5" and 7" panels | ⚠️ partial |
 | `recipes-miniplc/dlms-poller/dlms-poller_0.1.bb` | Standalone poller | ✅ |
-| `rpi-test-image` | Full image with DLMS + time zone | ❌ not built since 2026-08-05 |
+| `rpi-test-image` | Full image with DLMS + time zone | ✅ built and flashed 2026-11-29; on the fresh card: DLMS 7/7, faults 18/18, DLMS REST 39/39, time zone 24/24 |
 
 **Build-host note (tar 1.35 vs pseudo):** on this host (Ubuntu 26.04 /
 glibc 2.43) the system GNU tar 1.35 uses `O_PATH` dir fds that pseudo 1.9.0
