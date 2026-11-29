@@ -74,6 +74,8 @@ function masterTile(name, cfg, status, noun) {
   const n = cfg.reads?.length ?? 0;
   const what = `${n} ${noun}${n === 1 ? "" : "s"}`;
   if (status?.connected) return { name, state: "ok", detail: `Connected \u00B7 ${what}` };
+  if (status?.enabled && status.pollerRunning === false)
+    return { name, state: "warn", detail: "Poller not running" };
   if (status?.enabled)   return { name, state: "warn", detail: "Disconnected" };
   return { name, state: "off", detail: `Disabled \u00B7 ${what}` };
 }

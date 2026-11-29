@@ -128,6 +128,7 @@ code + Gurux bridge natively and runs it against a simulator:
 meta-miniplc/tests/dlms/run_host_test.sh        # needs: gcc, `pip install gurux-dlms`, `bitbake gurux-dlms` once
 python3 meta-miniplc/tests/dlms/dlms_selfcheck.py --start-sim   # checks the simulator itself
 python3 meta-miniplc/tests/dlms/run_phase3_api_test.py           # DLMS REST API on the Pi (PI_IP, default 10.42.0.252)
+python3 meta-miniplc/tests/dlms/run_fault_test.py                # kill/hang the poller + meter on the Pi, check status
 python3 meta-miniplc/tests/dlms/dlms_sim.py --live              # demo meter with moving values (needs gurux-dlms)
 python3 meta-miniplc/tests/settings/run_timezone_test.py        # time zone REST API on the Pi
 ```
@@ -187,6 +188,8 @@ dlms-poller (own process, GPL-2.0 because it links Gurux)
 reading/writing the same shared-memory pool — changes to `mdcu_regmap.h` are a
 cross-cutting change that affects all of them and must be rebuilt/redeployed
 together. Saving DLMS config via REST restarts `dlms-poller` (not the HMI).
+The poller's flags in the pool are only valid while `MDCU_SYS_DLM_ALIVE_SEC` is
+recent (a crashed writer can't clear them); check it before trusting them.
 
 **GPL boundary:** keep Gurux confined to `dlms-poller`. Never add `gurux-dlms`
 to another recipe's DEPENDS or include Gurux headers outside

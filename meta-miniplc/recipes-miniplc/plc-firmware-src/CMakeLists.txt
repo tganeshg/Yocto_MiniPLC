@@ -22,6 +22,7 @@ add_executable(plc_firmware
     config/device_config.c
     core/register_map.c
     core/plc_engine.c
+    core/ntp_watch.c
     ladder/ladder_vm.c
     io/gpio_gpiod.c
     project/project_store.c

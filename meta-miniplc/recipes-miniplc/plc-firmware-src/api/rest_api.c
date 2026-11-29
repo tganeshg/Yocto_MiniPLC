@@ -1161,6 +1161,16 @@ static int handle_dlms_master(struct mg_connection *conn, void *cbdata)
     return 405;
 }
 
+/* Is the poller process running? The flags it left in the pool are only valid
+ * while it keeps refreshing its liveness stamp (see mdcu_regmap.h). */
+static int dlm_poller_alive(void)
+{
+    struct timespec ts;
+    uint32_t seen = mdcu_get_u32(MDCU_SYS_DLM_ALIVE_SEC);
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return seen != 0 && (uint32_t)ts.tv_sec - seen <= MDCU_SYS_DLM_ALIVE_MAX_SEC;
+}
+
 static int handle_dlms_master_status(struct mg_connection *conn, void *cbdata)
 {
     (void)cbdata;
@@ -1172,15 +1182,29 @@ static int handle_dlms_master_status(struct mg_connection *conn, void *cbdata)
     }
     uint16_t flags = 0;
     uint32_t errs = 0, ok = 0, last = 0;
+    int alive = 0;
     if (mdcu_pool_is_open()) {
+        alive = dlm_poller_alive();
         flags = mdcu_get_u16(MDCU_SYS_DLM_FLAGS);
         errs  = mdcu_get_u32(MDCU_SYS_DLM_ERRORS);
         ok    = mdcu_get_u32(MDCU_SYS_DLM_SUCCESS);
         last  = mdcu_get_u32(MDCU_SYS_DLM_LASTUPD_SEC);
     }
+    /* A poller that isn't running (perhaps never started) can't vouch for its
+     * "enabled" flag either; then the saved config says what should be. */
+    int enabled = (flags & MDCU_SYS_DLM_FLAG_ENABLED) != 0;
+    if (!alive) {
+        struct json_object *doc = dlm_load_doc(), *c = NULL, *en = NULL;
+        enabled = doc && json_object_object_get_ex(doc, "connection", &c) &&
+                  json_object_is_type(c, json_type_object) &&
+                  json_object_object_get_ex(c, "enabled", &en) &&
+                  json_object_get_boolean(en);
+        if (doc) json_object_put(doc);
+    }
     json_object *o = json_object_new_object();
-    json_object_object_add(o, "connected",     json_object_new_boolean((flags & MDCU_SYS_DLM_FLAG_CONNECTED) != 0));
-    json_object_object_add(o, "enabled",       json_object_new_boolean((flags & MDCU_SYS_DLM_FLAG_ENABLED) != 0));
+    json_object_object_add(o, "connected",     json_object_new_boolean(alive && (flags & MDCU_SYS_DLM_FLAG_CONNECTED) != 0));
+    json_object_object_add(o, "pollerRunning", json_object_new_boolean(alive));
+    json_object_object_add(o, "enabled",       json_object_new_boolean(enabled));
     json_object_object_add(o, "errorCount",    json_object_new_int64((int64_t)errs));
     json_object_object_add(o, "successCount",  json_object_new_int64((int64_t)ok));
     json_object_object_add(o, "lastUpdateSec", json_object_new_int64((int64_t)last));

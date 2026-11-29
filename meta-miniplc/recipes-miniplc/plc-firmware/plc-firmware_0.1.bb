@@ -1,5 +1,5 @@
 SUMMARY = "Mini PLC firmware — REST API, ladder runtime, GPIO, project apply (civetweb)"
-PR = "r4"
+PR = "r6"
 HOMEPAGE = "https://github.com/"
 LICENSE = "MIT"
 LIC_FILES_CHKSUM = "file://${COMMON_LICENSE_DIR}/MIT;md5=0835ade698e0bcf8506ecda2f7b4f302"
@@ -14,6 +14,8 @@ SRC_URI = " \
     file://core/register_map.h \
     file://core/plc_engine.c \
     file://core/plc_engine.h \
+    file://core/ntp_watch.c \
+    file://core/ntp_watch.h \
     file://api/rest_api.c \
     file://api/rest_api.h \
     file://config/device_config.c \

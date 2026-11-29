@@ -8,6 +8,7 @@
 #define _GNU_SOURCE
 #include <string.h>
 #include <sys/stat.h>
+#include <time.h>
 
 #include <mdcu_pool.h>
 #include <mdcu_regmap.h>
@@ -31,9 +32,20 @@ void dv_refresh(void)
     loaded = 1;
 }
 
+bool dv_poller_running(void)
+{
+    if (!mdcu_pool_is_open())
+        return false;
+    struct timespec ts;
+    uint32_t seen = mdcu_get_u32(MDCU_SYS_DLM_ALIVE_SEC);
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return seen != 0 && (uint32_t)ts.tv_sec - seen <= MDCU_SYS_DLM_ALIVE_MAX_SEC;
+}
+
+/* Status flags, or 0 when the poller isn't running to vouch for them. */
 static uint16_t dlm_flags(void)
 {
-    return mdcu_pool_is_open() ? mdcu_get_u16(MDCU_SYS_DLM_FLAGS) : 0;
+    return dv_poller_running() ? mdcu_get_u16(MDCU_SYS_DLM_FLAGS) : 0;
 }
 
 int dv_get_conn(dlc_conn_t *out)

@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import {
   getDlmsConfig, saveDlmsConfig, getDlmsStatus,
-  DATA_TYPES, DT, OBIS_PRESETS, decodeWords,
+  DATA_TYPES, DT, OBIS_PRESETS, decodeWords, dlmsBadge,
 } from "../api/dlms.js";
 import { getRegs } from "../api/regs.js";
 import { usePoll } from "../hooks/usePoll.js";
@@ -68,13 +68,9 @@ function fmt(n) {
 }
 
 // ---- live status card ------------------------------------------------------
-function StatusCard() {
-  const { data } = usePoll(getDlmsStatus, 2000);
+function StatusCard({ data }) {
   const st = data?.status;
-
-  let badge = { state: "warn", text: "Disabled" };
-  if (st?.connected) badge = { state: "ok", text: "Connected" };
-  else if (st?.enabled) badge = { state: "err", text: "Disconnected" };
+  const badge = dlmsBadge(st);
 
   const total = (st?.successCount ?? 0) + (st?.errorCount ?? 0);
   const rate = total > 0 ? ((st.successCount / total) * 100).toFixed(1) + "%" : "—";
@@ -283,6 +279,10 @@ export default function Dlms() {
   useEffect(() => { load(); }, []);
 
   const live = useLiveRegs(saved);
+  // The pool keeps the last values after the link drops, so they only count as
+  // live while the master is connected.
+  const { data: statusData } = usePoll(getDlmsStatus, 2000);
+  const linkUp = !!statusData?.status?.connected;
 
   const setC = (k, coerce = (v) => v) => (ev) => {
     const v = ev.target.type === "checkbox" ? ev.target.checked : ev.target.value;
@@ -334,7 +334,7 @@ export default function Dlms() {
   const canSave = dirty && !saving && errs.length === 0 && !lowNoPw && reads.length <= 32;
 
   const valueFor = (r) => {
-    if (!live.ok || !live.data || live.data.source !== "live") return null;
+    if (!linkUp || !live.ok || !live.data || live.data.source !== "live") return null;
     const off = r.poolAddress - live.lo;
     if (off < 0 || off + words(r) > live.data.values.length) return null;
     const raw = decodeWords(live.data.values.slice(off, off + words(r)), r.dataType);
@@ -431,7 +431,7 @@ export default function Dlms() {
           </div>
         </div>
         <div className="col-12 col-lg-5">
-          <StatusCard />
+          <StatusCard data={statusData} />
         </div>
       </div>
 
@@ -452,7 +452,8 @@ export default function Dlms() {
         <div className="d-flex align-items-center justify-content-between mb-2">
           <div className="mdcu-stat-label mb-0">
             Readings <span className="text-secondary">· {reads.length}</span>
-            {live.ok && <span className="badge text-bg-success ms-2">live</span>}
+            {live.ok && linkUp && <span className="badge text-bg-success ms-2">live</span>}
+            {live.ok && !linkUp && <span className="badge text-bg-secondary ms-2">no live data</span>}
           </div>
           <button className="btn btn-outline-primary btn-sm" disabled={reads.length >= 32}
             onClick={() => setEditing({ ...BLANK_ENTRY, poolAddress: nextFreePool(reads) })}>

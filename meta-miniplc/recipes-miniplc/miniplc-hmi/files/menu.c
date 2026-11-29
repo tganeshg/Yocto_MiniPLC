@@ -1030,7 +1030,8 @@ static void overview_proto_update(void)
             int nr = dv_read_count();
             snprintf(row[n].st, sizeof(row[n].st), "Connected %d", nr);
             row[n].led = COL_LED_GREEN;
-        } else if (dc.enabled) { snprintf(row[n].st, sizeof(row[n].st), "Connecting"); row[n].led = COL_LED_YELLOW; }
+        } else if (dc.enabled && !dv_poller_running()) { snprintf(row[n].st, sizeof(row[n].st), "Poller stopped"); row[n].led = COL_LED_RED; }
+        else if (dc.enabled)   { snprintf(row[n].st, sizeof(row[n].st), "Connecting"); row[n].led = COL_LED_YELLOW; }
         else                   { snprintf(row[n].st, sizeof(row[n].st), "Disabled");   row[n].led = COL_LED_OFF; }
         n++;
     }
@@ -1229,6 +1230,9 @@ static void dlms_update(void)
     if (dv_is_connected() && conn.enabled) {
         set_tile_value(&dl_status, "Connected");
         set_tile_led(&dl_status, COL_LED_GREEN);
+    } else if (conn.enabled && !dv_poller_running()) {
+        set_tile_value(&dl_status, "Poller stopped");
+        set_tile_led(&dl_status, COL_LED_RED);
     } else if (conn.enabled) {
         set_tile_value(&dl_status, "Connecting");
         set_tile_led(&dl_status, COL_LED_YELLOW);

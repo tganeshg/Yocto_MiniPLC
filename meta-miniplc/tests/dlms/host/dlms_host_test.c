@@ -19,6 +19,7 @@
 #include <unistd.h>
 
 #include <mdcu_pool.h>
+#include <mdcu_regmap.h>
 #include "dlms_master.h"
 
 /* The poller's dlc_load_config() calls dlc_config_load() (in dlms_config.c,
@@ -115,7 +116,13 @@ int main(int argc, char **argv)
     CHECK(d.success_count >= before + 5, "second poll cycle (%u -> %u good reads)",
           before, d.success_count);
 
+    struct timespec mono;
+    clock_gettime(CLOCK_MONOTONIC, &mono);
+    uint32_t age = (uint32_t)mono.tv_sec - mdcu_get_u32(MDCU_SYS_DLM_ALIVE_SEC);
+    CHECK(age <= 2, "liveness stamp is fresh (%u s old)", age);
+
     dlc_deinit();
     CHECK(!dlc_is_connected(), "disconnected after dlc_deinit");
+    CHECK(mdcu_get_u32(MDCU_SYS_DLM_ALIVE_SEC) == 0, "liveness stamp cleared on stop");
     return fails ? 1 : 0;
 }

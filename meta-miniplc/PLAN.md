@@ -230,10 +230,27 @@ To keep the GPL contained, all Gurux-linked code now lives in a **standalone
   Phase 3 REST test ALL PASS, meter id read back from SYS 22..37, web DLMS /
   Status / Overview pages live. Saving DLMS config restarts the poller, which
   reloads (checked).
-- Found on that Pi: chronyd had **no boot link** (chrony was evidently copied
-  on by hand, so its package postinst never ran `update-rc.d`), so the clock
-  stayed at 2018 after reboot. Registered `S20chronyd` on the device; a
-  flashed image gets it from the chrony package itself.
+- Found on that Pi: chronyd had **no boot link**; registered `S20chronyd` on the
+  device (a flashed image gets it from the chrony package).
+
+### Update 2026-11-29 — fault handling (verified on the Pi)
+
+- **Dead poller is no longer shown as connected.** A crashed poller can't clear
+  its own flags, so it now refreshes `MDCU_SYS_DLM_ALIVE_SEC` (SYS+38..39,
+  CLOCK_MONOTONIC, so clock steps don't matter); firmware, HMI and web treat the
+  link as down when that is 0 or > 10 s old. Status gained `pollerRunning`, and
+  `enabled` comes from the config file when the poller isn't running. Web shows
+  readings only while connected (the pool keeps the last values).
+- **Supervisor**: `dlms-poller` forks the worker and restarts it if it dies
+  (2 s, doubling to 30 s). A *hung* worker is reported but not restarted.
+  `init.d/dlms-poller stop` waits until it is really gone.
+- **Clock after an outage**: chrony's DNS retry delay doubles up to 3584 s, so
+  the (RTC-less) clock could stay wrong for an hour. `core/ntp_watch.c` checks
+  every 30 s for unresolved servers and runs `chronyc refresh`. Measured: synced
+  12 s after DNS returned, from 2018, with the poller unaffected by the jump.
+- Verified: `run_fault_test.py` 18/18 (hang, crash, meter loss, stop, orphan; HMI
+  and firmware keep running), Phase 2 7/7, REST 39/39, time zone 24/24, host
+  test, and a reboot (all services start, clock synced, meter read).
 
 The bullets below describe the behaviour; file locations are as above (the
 master originally lived inside the HMI and was polled from `menu_loop()`).
@@ -315,10 +332,10 @@ card shows local time in the chosen zone with UTC underneath.
 - **Word order differs by protocol**: Modbus mirrors multi-word values high
   word first, DLMS low word first (the pool's native order). Unify before
   anything reads both.
-- Not checked: the touchscreen itself (DLMS tab, Overview tiles, clock); a
-  reboot (does `dlms-poller` start, does chronyd sync); an HMI surviving a
-  failing poller.
-- The Pi's web UI is one build behind (meter-id row on the Status page).
+- Not checked: the touchscreen itself (DLMS tab, Overview tiles, clock,
+  "Poller stopped").
+- A single reading that keeps failing while the meter stays connected still
+  shows its last value as live (staleness is per link, not per reading).
 - Overview CPU load, memory, network, fieldbus, MQTT, OPC UA and PLC Runtime
   values are placeholders.
 - DLMS not supported: ciphering, HLS authentication, HDLC over serial/optical,
@@ -498,8 +515,8 @@ environment variables.
 | Folder | Tests | Status |
 |--------|-------|--------|
 | `tests/modbus/` | Phase 1 (modbus_sim + run_phase1_test) | ⚠️ stale (old config path/log lines) |
-| `tests/dlms/` | Simulator, self-check, host poller test, Pi end-to-end, Pi REST | ✅ on the Pi 2026-11-16; host test last fully run before the `dlms-common` move |
-| `tests/settings/` | Time zone REST on the Pi | ✅ 2026-11-15 |
+| `tests/dlms/` | Simulator, self-check, host poller test, Pi end-to-end, Pi REST, Pi faults | ✅ 2026-11-29 |
+| `tests/settings/` | Time zone REST on the Pi | ✅ 2026-11-29 |
 
 ---
 

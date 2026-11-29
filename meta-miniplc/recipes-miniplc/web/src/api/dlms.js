@@ -4,8 +4,11 @@
  * Backed by the firmware REST server (plc-firmware), same shape as api/modbus.js:
  *   GET  /api/config/dlms/master         -> { connection:{...}, reads:[...] }
  *   POST /api/config/dlms/master         (same shape) -> 204, restarts dlms-poller
- *   GET  /api/config/dlms/master/status  -> { connected, enabled, errorCount,
- *                                             successCount, lastUpdateSec }
+ *   GET  /api/config/dlms/master/status  -> { connected, enabled, pollerRunning,
+ *                                             errorCount, successCount,
+ *                                             lastUpdateSec }
+ *   `connected` is false whenever the poller is not running. The pool keeps the
+ *   last values, so show them as live only while `connected`.
  *
  * The poller is its own process (dlms-poller); it shares live state through the
  * register pool, which is also where the values land (see decodeWords()).
@@ -60,7 +63,7 @@ const DEMO_CONFIG = {
   },
   reads: [],
 };
-const DEMO_STATUS = { connected: false, enabled: false, errorCount: 0, successCount: 0, lastUpdateSec: 0 };
+const DEMO_STATUS = { connected: false, enabled: false, pollerRunning: true, errorCount: 0, successCount: 0, lastUpdateSec: 0 };
 
 /* ---- normalization ------------------------------------------------------ */
 
@@ -161,6 +164,7 @@ export async function getDlmsStatus() {
         status: {
           connected:     !!d.connected,
           enabled:       !!d.enabled,
+          pollerRunning: d.pollerRunning !== false,
           errorCount:    Number(d.errorCount ?? 0),
           successCount:  Number(d.successCount ?? 0),
           lastUpdateSec: Number(d.lastUpdateSec ?? 0),
@@ -172,6 +176,14 @@ export async function getDlmsStatus() {
   } catch {
     return { status: { ...DEMO_STATUS }, source: "demo" };
   }
+}
+
+/** Badge for a status: { state: "ok"|"warn"|"err", text }. */
+export function dlmsBadge(st) {
+  if (st?.connected) return { state: "ok", text: "Connected" };
+  if (st?.enabled && !st.pollerRunning) return { state: "err", text: "Poller not running" };
+  if (st?.enabled) return { state: "err", text: "Disconnected" };
+  return { state: "warn", text: "Disabled" };
 }
 
 /* ---- pool decoding ------------------------------------------------------ */

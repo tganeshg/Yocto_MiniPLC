@@ -79,5 +79,12 @@
  * reads it so it can show the meter id without linking the (GPL) poller. */
 #define MDCU_SYS_DLM_METERID      (MDCU_RNG_SYS_BASE + 22U)
 #define MDCU_SYS_DLM_METERID_REGS 16U
+/* Poller liveness, u32 at SYS+38..39: CLOCK_MONOTONIC seconds (same for every
+ * process, not affected by clock steps), refreshed while the poller runs and 0
+ * once it stops. The FLAGS above are only valid while this is recent: a crashed
+ * poller cannot clear them itself. Readers: treat the link as down when the
+ * value is 0 or older than MDCU_SYS_DLM_ALIVE_MAX_SEC. */
+#define MDCU_SYS_DLM_ALIVE_SEC      (MDCU_RNG_SYS_BASE + 38U)
+#define MDCU_SYS_DLM_ALIVE_MAX_SEC  10U
 
 #endif /* MDCU_REGMAP_H */

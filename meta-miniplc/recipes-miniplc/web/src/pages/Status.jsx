@@ -21,7 +21,7 @@
 
 import { useEffect, useState } from "react";
 import { getMasterConfig, getMasterStatus } from "../api/modbus.js";
-import { getDlmsConfig, getDlmsStatus, DT as DLMS_DT, decodeWords } from "../api/dlms.js";
+import { getDlmsConfig, getDlmsStatus, DT as DLMS_DT, decodeWords, dlmsBadge } from "../api/dlms.js";
 import { getRegs } from "../api/regs.js";
 import { isModbusConfigured, isDlmsConfigured } from "../domain/protocols.js";
 import { usePoll } from "../hooks/usePoll.js";
@@ -328,9 +328,7 @@ function ModbusMasterSection({ conn, status, reads, deviceEpoch }) {
 
 // ---- DLMS / COSEM master section ------------------------------------------
 function DlmsMasterSection({ conn, status, reads, regs, deviceEpoch }) {
-  let badge = { state: "warn", text: "Disabled" };
-  if (status.connected) badge = { state: "ok", text: "Connected" };
-  else if (status.enabled) badge = { state: "err", text: "Disconnected" };
+  const badge = dlmsBadge(status);
 
   const total = (status.successCount ?? 0) + (status.errorCount ?? 0);
   const rate = total > 0 ? ((status.successCount / total) * 100).toFixed(1) + "%" : "\u2014";
@@ -382,7 +380,8 @@ function DlmsMasterSection({ conn, status, reads, regs, deviceEpoch }) {
             {reads.map((r) => {
               const w = dlmsWords(r);
               const off = Number(r.poolAddress) - (regs?.start ?? 0);
-              const have = regs && r.enabled && w > 0 && off >= 0 && off + w <= regs.values.length;
+              // Pool values outlive the link; only show them while connected.
+              const have = status.connected && regs && r.enabled && w > 0 && off >= 0 && off + w <= regs.values.length;
               const raw = have ? decodeWords(regs.values.slice(off, off + w), r.dataType) : null;
               const poolCell = w > 1 ? `${r.poolAddress}\u2013${r.poolAddress + w - 1}` : `${r.poolAddress}`;
               return (
@@ -419,7 +418,7 @@ const SYS_USAGE = [
 ];
 // Protocol status slots are listed only while that protocol is configured.
 const MODBUS_STATUS_USAGE = { start: 7,  end: 13, who: "System", purpose: "Modbus master status" };
-const DLMS_STATUS_USAGE   = { start: 14, end: 37, who: "System", purpose: "DLMS master status + meter id" };
+const DLMS_STATUS_USAGE   = { start: 14, end: 39, who: "System", purpose: "DLMS master status, meter id, liveness" };
 
 // Build the "who uses which registers" rows from every producer we know about.
 // Only *used* spans appear --- unused pool registers are omitted by design.

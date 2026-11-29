@@ -1,5 +1,6 @@
 #include "api/rest_api.h"
 #include "config/device_config.h"
+#include "core/ntp_watch.h"
 #include "core/paths.h"
 #include "core/plc_engine.h"
 #include "core/register_map.h"
@@ -65,6 +66,9 @@ int main(void)
         perror("pthread_create");
         return EXIT_FAILURE;
     }
+
+    if (ntp_watch_start() != 0)
+        fputs("plc_firmware: NTP watch failed to start\n", stderr);
 
     g_http = rest_api_start(&g_cfg);
     if (!g_http) {

@@ -52,6 +52,14 @@ static uint64_t now_ms(void)
     return (uint64_t)ts.tv_sec * 1000u + (uint64_t)ts.tv_nsec / 1000000u;
 }
 
+void dlc_heartbeat(void)
+{
+    if (!mdcu_pool_is_open())
+        return;
+    uint32_t s = (uint32_t)(now_ms() / 1000u);
+    (void)mdcu_set_u32(MDCU_SYS_DLM_ALIVE_SEC, s ? s : 1u);   /* 0 = stopped */
+}
+
 /* Mirror the meter id (ASCII) into the SYS pool as packed chars, 2/reg low byte
  * first, NUL-padded, so the HMI can show it without linking us. */
 static void publish_meter_id(const char *id)
@@ -152,6 +160,7 @@ static int connect_meter(void)
     }
     conn.connected = true;
     memset(logged, 0, sizeof(logged));
+    dlc_heartbeat();
     printf("[DLMS] Connected to %s:%u client=%u server=%u\n",
            conn.ip_address, conn.port, conn.client_address,
            (unsigned)conn.server_address);
@@ -201,6 +210,7 @@ void dlc_poll_all(void)
         if (!e->enabled)
             continue;
 
+        dlc_heartbeat();       /* a slow meter must not look like a dead poller */
         gxb_value_t v;
         int rc = gxb_read(session, (int)e->obj_type, e->obis, e->attribute, &v);
         if (rc != 0) {
@@ -290,6 +300,8 @@ int dlc_init(void)
 void dlc_deinit(void)
 {
     disconnect();
+    if (mdcu_pool_is_open())
+        (void)mdcu_set_u32(MDCU_SYS_DLM_ALIVE_SEC, 0);
 }
 
 int dlc_get_conn(dlc_conn_t *out)

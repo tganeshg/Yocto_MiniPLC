@@ -154,7 +154,7 @@ def main():
 
         print("\n-- status")
         st, d = http("GET", "/config/dlms/master/status")
-        keys = {"connected", "enabled", "errorCount", "successCount", "lastUpdateSec"}
+        keys = {"connected", "enabled", "pollerRunning", "errorCount", "successCount", "lastUpdateSec"}
         check("status shape", st == 200 and keys <= set(d or {}), d)
         check("disabled config -> enabled=false, connected=false",
               d and d["enabled"] is False and d["connected"] is False)

@@ -29,13 +29,20 @@ start)
     ;;
 stop)
     echo -n "Stopping $DESC: "
-    start-stop-daemon --stop --quiet --oknodo --retry 5 --pidfile "$PID"
+    P="$(cat "$PID" 2>/dev/null)"
+    start-stop-daemon --stop --quiet --oknodo --pidfile "$PID"
+    # Wait until it is really gone: an old poller still shutting down would
+    # overwrite the new one's status. The supervisor SIGKILLs after ~5 s.
+    i=0
+    while [ -n "$P" ] && kill -0 "$P" 2>/dev/null && [ $i -lt 10 ]; do
+        sleep 1
+        i=$((i + 1))
+    done
     rm -f "$PID"
     echo "$NAME."
     ;;
 restart|force-reload)
     "$0" stop
-    sleep 1
     "$0" start
     ;;
 *)

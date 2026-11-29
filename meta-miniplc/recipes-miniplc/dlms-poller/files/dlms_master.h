@@ -21,6 +21,9 @@
 /* Lifecycle. dlc_init() loads DLC_CONFIG_FILE via dlc_config_load(). */
 int      dlc_init(void);
 void     dlc_deinit(void);
+/* Refresh the liveness stamp (MDCU_SYS_DLM_ALIVE_SEC). Call at least every few
+ * seconds; dlc_poll_all() also does so around each meter exchange. */
+void     dlc_heartbeat(void);
 void     dlc_load_config(void);
 
 /* Install a config directly (used by dlc_load_config and by the host test). */

@@ -30,6 +30,10 @@ int  dv_get_read(int idx, dlc_read_t *out);
 /* meter id + counters, all from the pool SYS slots. */
 int  dv_get_data(dlc_data_t *out);
 
+/* Is the dlms-poller process refreshing its liveness stamp? */
+bool dv_poller_running(void);
+
+/* Link up AND poller running (a dead poller can't clear its own flag). */
 bool dv_is_connected(void);
 
 /* Latest raw (unscaled) value for read idx, decoded from the pool by its
