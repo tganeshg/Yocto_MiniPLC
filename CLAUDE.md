@@ -94,7 +94,8 @@ ssh root@10.42.0.252 '/etc/init.d/miniplc-hmi start'
 ```
 
 Device is reachable passwordless at `root@10.42.0.252` (NetworkManager
-shared link; host side is `10.42.0.1`). Serial console at `/dev/ttyUSB0`
+shared link; host side is `10.42.0.1`), or at whatever DHCP address it has on
+another network; pass `PI_IP`/`HOST_IP` to the tests. Serial console at `/dev/ttyUSB0`
 @ 115200.
 
 ### Web UI (React/Vite, source lives in-layer)
@@ -157,13 +158,15 @@ recipes, tied together by `packagegroup-miniplc.bb`:
 ### Data flow
 
 `libmdcu-pool` is the single source of truth: a shared-memory (`/dev/shm`)
-50,000×16-bit register pool that both `plc-firmware` and `miniplc-hmi` link
-against directly (not over a socket). Layout is defined in
-`mdcu_regmap.h`, shared by both consumers.
+50,000×16-bit register pool that `plc-firmware`, `miniplc-hmi` and
+`dlms-poller` link against directly (not over a socket). Layout is defined in
+`mdcu_regmap.h`. The ladder VM does **not** use it yet: it has its own register
+map (`plc-firmware-src/core/register_map.c`). Multi-word values differ by
+writer: DLMS is low word first (pool native), Modbus high word first.
 
 ```
 Browser (:80) → nginx → /api/*  → plc-firmware (civetweb :5080)
-                                      ├─ Ladder VM
+                                      ├─ Ladder VM (own register map, not the pool)
                                       ├─ Register Pool (libmdcu-pool)
                                       │    GET /api/regs?start=&count=   (bulk read)
                                       │    GET /api/regmap               (metadata)
@@ -207,11 +210,12 @@ devices, never the other way around). Priority order: Modbus TCP first
 
 ### Config persistence
 
-Runtime config (e.g. Modbus settings) is currently written to `/tmp/*.txt`
-— volatile, wiped on reboot. This is a known follow-up, not yet fixed; see
-`meta-miniplc/PLAN.md`. NTP config is the more durable exception:
-`plc-firmware` owns `/etc/plc/ntp.json` and regenerates `/etc/chrony.conf`
-from it via REST endpoints under `/api/config/ntp*`.
+Protocol and device config lives in `/etc/plc/` (`modbus_master.json`,
+`dlms_master.json` mode 0600, `ntp.json`). `plc-firmware` validates and writes
+it via REST, then restarts the consumer: the HMI for Modbus, `dlms-poller` for
+DLMS, chronyd for NTP (`/etc/chrony.conf` is generated from `ntp.json`). The
+time zone is `/etc/localtime` + `/etc/timezone`. The HMI theme is still in
+`/tmp/theme.txt` (volatile).
 
 ### Init system
 

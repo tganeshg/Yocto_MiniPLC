@@ -9,10 +9,10 @@ import { usePoll } from "../hooks/usePoll.js";
 /*
  * DLMS / COSEM --- configure the device as a DLMS CLIENT (master) that reads
  * smart meters over DLMS/TCP (IEC 62056-47).  LIVE: wired to the firmware REST
- * server (GET/POST /api/config/dlms/master and .../status).  The poller runs in
- * the HMI process and mirrors each reading into the register pool; the table
- * below reads those pool words back, so what you see is exactly what the
- * ladder VM / REST API / touchscreen see.
+ * server (GET/POST /api/config/dlms/master and .../status).  The poller is the
+ * separate dlms-poller process; it mirrors each reading into the register pool
+ * and the table below reads those pool words back, so what you see is what the
+ * REST API and touchscreen see.
  *
  * Supported today: Data and Register objects (attribute 2 = value), no
  * authentication or LOW (password) authentication.  Ciphering / HLS and serial
@@ -310,7 +310,7 @@ export default function Dlms() {
     try {
       await saveDlmsConfig({ connection: conn, reads });
       setDirty(false);
-      // The firmware restarts the HMI; reload what was actually persisted.
+      // The firmware restarts dlms-poller; reload what was actually persisted.
       setTimeout(() => { load(); }, 2500);
     } catch (err) {
       setSaveErr(err?.message || "save failed");
@@ -421,7 +421,7 @@ export default function Dlms() {
               {dirty && !saving && canSave && <span className="text-warning small ms-1">Unsaved changes</span>}
               {lowNoPw && <span className="text-danger small ms-1">Enter a password for LOW authentication</span>}
               {errs.length > 0 && <span className="text-danger small ms-1">Fix pool range errors to save</span>}
-              {saving && <span className="text-secondary small ms-1">Applying — HMI restarting…</span>}
+              {saving && <span className="text-secondary small ms-1">Applying — DLMS poller restarting…</span>}
             </div>
             {saveErr && (
               <div className="alert alert-danger py-2 px-3 small mb-0 mt-2">

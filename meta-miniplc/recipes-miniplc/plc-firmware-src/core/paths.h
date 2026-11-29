@@ -11,7 +11,7 @@
  * See mb_load_config()/mb_save_config() in the HMI and the modbus master
  * handlers in api/rest_api.c. */
 #define MINIPLC_MODBUS_MASTER_CFG "/etc/plc/modbus_master.json"
-/* DLMS/COSEM master (client) config, read by the HMI's dlms_master_config.c:
+/* DLMS/COSEM master (client) config, read by dlms-poller and the HMI's dlms_view:
  *   { "connection": { enabled, ip, port, clientAddress, serverAddress,
  *                     authentication:"none|low", password, pollMs },
  *     "reads": [ { name, enabled, obis, objectType:"register|data",

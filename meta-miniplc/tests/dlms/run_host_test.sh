@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Native end-to-end test of the HMI's DLMS master against dlms_sim.py.
+# Native end-to-end test of the dlms-poller's DLMS master against dlms_sim.py.
 # Builds gurux.dlms.c + dlms_gurux_bridge.c + dlms_master.c + libmdcu-pool for
 # the HOST with gcc, starts the simulator, and runs host/dlms_host_test.c
 # through four scenarios.  No Pi, LVGL or json-c needed.

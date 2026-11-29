@@ -59,9 +59,9 @@
 /* Epoch seconds of the last successful poll, u32 at SYS+12..13 */
 #define MDCU_SYS_MBM_LASTUPD_SEC  (MDCU_RNG_SYS_BASE + 12U)
 
-/* ---- DLMS/COSEM master runtime status (writer: HMI dlms poller) ----
- * Same scheme as the Modbus master block above: the poller lives in the HMI
- * process and publishes its live counters here every poll so the firmware can
+/* ---- DLMS/COSEM master runtime status (writer: dlms-poller) ----
+ * Same scheme as the Modbus master block above: the dlms-poller process
+ * publishes its live counters here every poll so the firmware can
  * serve a status endpoint from the shared pool. u32 slots are little-endian
  * word order (low word first). */
 /* Status flags, u16 at SYS+14: bit0 = link connected, bit1 = master enabled */

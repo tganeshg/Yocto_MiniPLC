@@ -67,17 +67,18 @@ meta-miniplc/
     └── miniplc-smoke-test.sh                   On-target sanity check
 ```
 
-### Four product recipes
+### Five product recipes
 
 | Recipe          | What it builds                                            |
 |-----------------|-----------------------------------------------------------|
 | `libmdcu-pool`  | `libmdcu_pool.so` — shared 50k×16-bit register pool        |
 | `plc-firmware`  | C/C++ REST API + ladder-logic VM (civetweb on :5080)      |
 | `miniplc-hmi`   | LVGL 9.4.0 touchscreen app (`/usr/bin/miniplc-hmi`)        |
+| `dlms-poller`   | DLMS/COSEM meter poller; links GPL-2.0 Gurux              |
 | `mini-plc-web`  | React/Vite SPA served by nginx at `/`                     |
 
-`libmdcu-pool` is the shared register pool both `plc-firmware` and
-`miniplc-hmi` link against as the single source of truth. The React
+`libmdcu-pool` is the shared register pool that `plc-firmware`, `miniplc-hmi`
+and `dlms-poller` link against as the single source of truth. The React
 source for `mini-plc-web` now lives in-layer at `recipes-miniplc/web/`;
 the recipe ships a pre-built `web-dist.tar.gz` regenerated from it
 (`npm ci && npm run build`, then tar `dist/`).

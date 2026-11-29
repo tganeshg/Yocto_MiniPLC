@@ -876,8 +876,8 @@ static int handle_modbus_master_status(struct mg_connection *conn, void *cbdata)
 /* ===== DLMS/COSEM master (client) config ============================== */
 /*
  * Same split as the Modbus master: this process (firmware) owns the JSON
- * document and validates it; the HMI process runs the poller, reads the file
- * on start (dlms_master_config.c) and publishes live counters into the SYS
+ * document and validates it; the dlms-poller process reads the file on start
+ * (dlms_config.c), polls the meter and publishes live counters into the SYS
  * pool slots MDCU_SYS_DLM_*, which the status endpoint serves.
  *
  * GET never returns the LOW-auth password (only "passwordSet"). On POST an

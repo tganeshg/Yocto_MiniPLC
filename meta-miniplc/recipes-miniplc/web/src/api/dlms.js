@@ -3,12 +3,12 @@
  *
  * Backed by the firmware REST server (plc-firmware), same shape as api/modbus.js:
  *   GET  /api/config/dlms/master         -> { connection:{...}, reads:[...] }
- *   POST /api/config/dlms/master         (same shape) -> 204, restarts the HMI
+ *   POST /api/config/dlms/master         (same shape) -> 204, restarts dlms-poller
  *   GET  /api/config/dlms/master/status  -> { connected, enabled, errorCount,
  *                                             successCount, lastUpdateSec }
  *
- * The poller runs in the HMI process; firmware and HMI share live state through
- * the register pool, which is also where the values land (see decodeWords()).
+ * The poller is its own process (dlms-poller); it shares live state through the
+ * register pool, which is also where the values land (see decodeWords()).
  *
  * Config document:
  *   connection: { enabled, ip, port, clientAddress, serverAddress,
@@ -147,7 +147,7 @@ export async function getDlmsConfig() {
   }
 }
 
-/** Persist; the firmware validates, writes the file and restarts the HMI.
+/** Persist; the firmware validates, writes the file and restarts dlms-poller.
  *  Throws ApiError (message carries the server's `{error}`) on a 4xx/5xx. */
 export async function saveDlmsConfig(config) {
   await api.post(CFG_PATH, toWire(config));
@@ -177,7 +177,7 @@ export async function getDlmsStatus() {
 /* ---- pool decoding ------------------------------------------------------ */
 
 /**
- * Decode a value the HMI mirrored into the pool. The DLMS master uses the
+ * Decode a value dlms-poller mirrored into the pool. The DLMS master uses the
  * pool's native typed layout: multi-word values are stored LOW word first
  * (unlike the Modbus master's hi-word-first ABCD mirror).
  * @param {number[]} w  16-bit words starting at the entry's pool address
