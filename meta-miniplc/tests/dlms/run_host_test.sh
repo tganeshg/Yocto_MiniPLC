@@ -22,16 +22,17 @@ GURUX_SRC="${GURUX_SRC:-$(ls -d "$TREE"/build/tmp/work/*/gurux-dlms/*/git/develo
 
 OUT="$(mktemp -d)"
 SIM_PID=""
-cleanup() { [ -n "$SIM_PID" ] && kill "$SIM_PID" 2>/dev/null || true; rm -rf "$OUT" /dev/shm/mdcu_pool.v2; }
+cleanup() { [ -n "$SIM_PID" ] && kill "$SIM_PID" 2>/dev/null || true; rm -rf "$OUT" /dev/shm/mdcu_pool_dlmstest; }
 trap cleanup EXIT
 
 echo "== build (host gcc), gurux from $GURUX_SRC"
 gcc -std=gnu11 -O1 -g -Wall -Wextra -Wno-unused-parameter -DDLMS_IGNORE_SERVER \
+    -DMDCU_SHM_NAME='"/mdcu_pool_dlmstest"' \
     -I"$GURUX_SRC/include" -I"$POLLER" -I"$LAYER/recipes-miniplc/dlms-common" -I"$POOL" \
     -o "$OUT/dlms_host_test" \
     "$HERE/host/dlms_host_test.c" \
     "$POLLER/dlms_master.c" "$POLLER/dlms_gurux_bridge.c" \
-    "$POOL/mdcu_pool.c" \
+    "$POOL/mdcu_pool.c" "$POOL/mdcu_tag.c" \
     "$GURUX_SRC"/src/*.c -lm -lrt -lpthread 2>"$OUT/build.log" || { cat "$OUT/build.log"; exit 1; }
 # Surface warnings from OUR files only (Gurux's own are not ours to fix).
 grep -E "(dlms_master|dlms_config|dlms_gurux_bridge|dlms_host_test)\.c.*(warning|error)" "$OUT/build.log" || true

@@ -20,8 +20,9 @@ SONAME    = libmdcu_pool.so.$(SOVER_MAJ)
 SOFILE    = libmdcu_pool.so.$(SOVER)
 LINK      = libmdcu_pool.so
 
-HDRS    = mdcu_pool.h mdcu_regmap.h
-SRCS    = mdcu_pool.c
+HDRS    = mdcu_pool.h mdcu_regmap.h mdcu_tag.h
+SRCS    = mdcu_pool.c mdcu_tag.c
+INT     = mdcu_pool_int.h
 PC_IN   = mdcu-pool.pc.in
 PC      = mdcu-pool.pc
 
@@ -29,8 +30,8 @@ PC      = mdcu-pool.pc
 
 all: $(SOFILE) $(PC)
 
-$(SOFILE): $(SRCS) $(HDRS)
-	$(CC) $(CFLAGS) -fPIC -shared -Wl,-soname,$(SONAME) -o $@ $(SRCS) $(LDFLAGS) -lrt -lpthread
+$(SOFILE): $(SRCS) $(HDRS) $(INT)
+	$(CC) $(CFLAGS) -fPIC -shared -Wl,-soname,$(SONAME) -o $@ $(SRCS) $(LDFLAGS) -lrt -lpthread -lm
 
 $(PC): $(PC_IN)
 	sed -e 's|@PREFIX@|$(PREFIX)|g'   \

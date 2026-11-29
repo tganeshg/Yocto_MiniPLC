@@ -83,9 +83,14 @@ pool mirror) — see the NTP section below.
 seqlock was unsafe with several writer processes (torn reads; a writer killed
 mid-write hung every multi-word reader). Now a robust, priority-inheriting mutex
 plus seqlock, with a 100 ms limit if a writer is frozen, and a locked pool
-creation. The segment is now `/dev/shm/mdcu_pool.v2`. `tests/pool/` passes on the
+creation. The segment name now carries the layout number. `tests/pool/` passes on the
 PC and the Pi; on the Pi with the new library: DLMS 7/7, faults 18/18, DLMS REST
 39/39, time zone 24/24. Not yet in a flashed image (library swapped on the Pi).
+
+**Step 2 done (2026-11-29): tag table**, `libmdcu-pool` r4 (`mdcu_tag.h`,
+`mdcu_tag.c`, segment `mdcu_pool.v3`). Nothing uses it yet: next is the registry
+and REST in `plc-firmware`. `tests/pool/tag_test.c` passes on the PC and the Pi,
+and the Pi regression tests above were rerun with the same result.
 
 ---
 

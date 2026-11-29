@@ -89,8 +89,8 @@ mid-write. So does any crash or forced kill.
   dead) while holding it. Writes and block reads then return an error.
 - Pool creation is serialised with a file lock. Today two processes starting
   together can both initialise it.
-- The segment is renamed `/mdcu_pool.v2`, so an old binary can never map or wipe
-  the new layout. The C functions keep their names and signatures.
+- The segment name carries the layout number (`/mdcu_pool.v2`, and `.v3` with the
+  tag table), so an old binary can never map or wipe the new layout. The C functions keep their names and signatures.
 
 ## 5. Tag model
 
@@ -108,7 +108,7 @@ mid-write. So does any crash or forced kill.
 | `access` | `r` | `rw` is reserved for a later phase |
 | `staleMs` | `10000` | Maximum age before the value is stale |
 | `source` | `dlms` | Which driver writes it: `dlms`, `modbus`, `sys` |
-| `description` | | Optional |
+| `description` | | Optional; kept by `plc-firmware`, not in shared memory |
 
 Each tag has exactly **one writer**. The pool keeps the **raw** value. Scaling
 is applied when reading, so no precision is lost.
@@ -133,7 +133,8 @@ is applied when reading, so no precision is lost.
 
 The codes follow Sparkplug B (192 good, 0 bad, 500 stale); to be rechecked
 against the specification in the MQTT phase. A bad tag also has a reason:
-`no-connection`, `rejected` (device refused), `bad-type`, `out-of-range`.
+`no-connection`, `rejected` (device refused), `bad-type`, `out-of-range`, `interrupted` (the driver died while
+storing the value; the half-written number is then not offered as a last good value).
 
 Two rules matter most:
 
@@ -159,7 +160,7 @@ it corrects itself. A meter's own clock is not used in this phase.
    optional edits                the descriptors)         │
                                                           │
  dlms-poller ───── value + quality + time ───────────────>│
- modbus-poller ─── value + quality + time ───────────────>│ /dev/shm/mdcu_pool.v2
+ modbus-poller ─── value + quality + time ───────────────>│ /dev/shm/mdcu_pool.v3
  miniplc-hmi ───── sys.* tags ───────────────────────────>│ (pool + tag table)
                                                           │
                   HMI, REST/web, later ladder and MQTT <──┘
@@ -169,11 +170,11 @@ it corrects itself. A meter's own clock is not used in this phase.
   `plc-firmware` and rebuilt at start and on every save. A generation number
   tells readers to reload. This refines decision A slightly: no process has to
   parse another driver's JSON.
-- **Status** per slot: id hash, quality, reason, last good time, last attempt
-  time, error count.
+- **Status** per slot: fingerprint (id, type, size, address), quality, reason,
+  last good time, error count.
 - Pool and tag table share one segment and one lock, so a value, its quality and
   its time are always read as **one consistent snapshot**.
-- A driver checks the id hash on every write. If the table was rebuilt in between,
+- The fingerprint is checked on every read and write. If the table was rebuilt in between,
   the write is refused and the driver looks its slots up again, so a late write
   can never land on another tag.
 - A rebuild keeps the status of unchanged tags.
@@ -190,13 +191,19 @@ it shares one quality), not up to 2000 separate tags.
 
 ```c
 int  mdcu_tag_find (const char *id, mdcu_tag_ref_t *ref);
+int  mdcu_tag_at   (uint32_t index, mdcu_tag_ref_t *ref);      /* list all */
 int  mdcu_tag_desc (const mdcu_tag_ref_t *ref, mdcu_tag_desc_t *out);
 int  mdcu_tag_read (const mdcu_tag_ref_t *ref, uint16_t index, mdcu_tag_val_t *out);
                         /* raw, scaled value, quality, reason, age */
-int  mdcu_tag_write(const mdcu_tag_ref_t *ref, const uint16_t *words, uint16_t n);
+int  mdcu_tag_write(const mdcu_tag_ref_t *ref, const uint16_t *words, uint32_t n);
 int  mdcu_tag_fail (const mdcu_tag_ref_t *ref, mdcu_reason_t reason);
 uint32_t mdcu_tag_generation(void);
+int  mdcu_tags_publish(const mdcu_tag_desc_t *tags, uint32_t n, uint32_t *bad);
+                        /* plc-firmware only */
 ```
+
+Measured on the Pi B+: read 6 us, find 94 us at worst (512 tags), publishing 512
+tags 19 ms.
 
 `libmdcu-pool` is MIT and stays free of Gurux, so the GPL boundary does not move.
 
@@ -248,7 +255,7 @@ Each step is tested and can be committed alone.
 | Step | Work | Proof |
 |---|---|---|
 | 1 | Pool lock fix (**done 2026-11-29**) | Stress and kill test on PC and Pi; all current tests still pass |
-| 2 | Tag table in `libmdcu-pool` | Host unit test: snapshot consistency, stale, refused late writes, rebuild |
+| 2 | Tag table in `libmdcu-pool` (**done 2026-11-29**) | Host unit test: snapshot consistency, stale, refused late writes, rebuild |
 | 3 | Registry + REST in `plc-firmware` | REST test on the Pi |
 | 4 | `dlms-poller` writes tags | Existing DLMS tests + one failing reading, hang and kill give bad/stale |
 | 5 | `modbus-poller`, word order, removal from HMI | New Modbus test replacing the stale Phase 1 one; HMI stays responsive with a dead device |
