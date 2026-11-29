@@ -203,7 +203,8 @@ to another recipe's DEPENDS or include Gurux headers outside
 Design and status: `meta-miniplc/Docs/design/01-tag-model.md`. The tag table
 (`mdcu_tag.h`, in the pool's shared memory) gives each reading a name, type, unit,
 quality and age. `plc-firmware` (`core/tag_registry.c`) is the only publisher; each
-tag has one writer, its driver. When the shared-memory layout changes, bump
+tag has one writer, its driver. Screens show tags generically (web `domain/tags.js` +
+`useTags`, HMI `set_tile_tag()`), never a value without its quality. When the shared-memory layout changes, bump
 `MDCU_VERSION` and the number in `MDCU_SHM_NAME`, and restart every user of the pool.
 
 ### Naming-clash bridge pattern

@@ -30,10 +30,10 @@
 #define NAME_MAX_LEN    39
 
 const tag_sys_t tag_registry_sys[] = {
-    { MDCU_SYS_CPU_TEMP_MILLIC, "sys.cpu_temp",  "CPU temperature", MDCU_TT_I32, 0.001, "degC", "CPU temperature" },
-    { MDCU_SYS_UPTIME_SEC,      "sys.uptime",    "Uptime",          MDCU_TT_U32, 1.0,   "s",    "System uptime" },
-    { MDCU_SYS_EPOCH,           "sys.epoch",     "Clock",           MDCU_TT_U32, 1.0,   "s",    "Wall-clock epoch (UTC)" },
-    { MDCU_SYS_HEARTBEAT,       "sys.heartbeat", "Heartbeat",       MDCU_TT_U16, 1.0,   "",     "Heartbeat counter" },
+    { MDCU_SYS_CPU_TEMP_MILLIC, "sys.cpu_temp",  "CPU temperature", MDCU_TT_I32, 0.001, "\u00b0C", "" },
+    { MDCU_SYS_UPTIME_SEC,      "sys.uptime",    "Uptime",          MDCU_TT_U32, 1.0,   "s",    "Since power-on" },
+    { MDCU_SYS_EPOCH,           "sys.epoch",     "Clock",           MDCU_TT_U32, 1.0,   "s",    "Seconds since 1970 (UTC)" },
+    { MDCU_SYS_HEARTBEAT,       "sys.heartbeat", "Heartbeat",       MDCU_TT_U16, 1.0,   "",     "Counts up while the HMI runs" },
 };
 const size_t tag_registry_sys_count = sizeof(tag_registry_sys) / sizeof(tag_registry_sys[0]);
 

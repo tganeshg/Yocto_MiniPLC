@@ -478,6 +478,53 @@ static void set_tile_led(tile_t *t, lv_color_t c)
     if (t && t->led) lv_obj_set_style_bg_color(t->led, c, 0);
 }
 
+/* Show a tag (ref NULL: there is none) on a tile. Its last good value stays
+ * visible when it is stale or bad, but dimmed and with the state instead of
+ * `detail`. Knows nothing about protocols. */
+static void set_tile_tag(tile_t *t, const mdcu_tag_ref_t *ref, const char *name, const char *detail)
+{
+    mdcu_tag_val_t  v;
+    mdcu_tag_desc_t d;
+    char val[64] = "--", state[48] = "no data", sub[128];
+    lv_color_t led = COL_LED_OFF, col = COL_TEXT_MUTED;
+
+    if (ref && mdcu_tag_desc(ref, &d) == 0 && mdcu_tag_read(ref, 0, &v) == 0) {
+        if (v.age_ms != MDCU_TAG_NEVER) {
+            if (v.type == MDCU_TT_STR)       snprintf(val, sizeof(val), "%.60s", v.str);
+            else if (v.type == MDCU_TT_BOOL) snprintf(val, sizeof(val), "%s", v.raw.u ? "ON" : "OFF");
+            else                             snprintf(val, sizeof(val), "%.7g %s", v.value, d.unit);
+        }
+        unsigned age = v.age_ms / 1000U;
+        switch (v.quality) {
+        case MDCU_Q_GOOD:
+            led = COL_LED_GREEN;
+            col = COL_ACCENT;
+            snprintf(state, sizeof(state), "%s", detail);
+            break;
+        case MDCU_Q_STALE:
+            led = COL_LED_YELLOW;
+            if (age < 120) snprintf(state, sizeof(state), "stale %u s", age);
+            else           snprintf(state, sizeof(state), "stale %u min", age / 60U);
+            break;
+        case MDCU_Q_BAD:
+            led = COL_LED_RED;
+            snprintf(state, sizeof(state), "%s",
+                     v.reason == MDCU_R_NO_CONNECTION ? "no connection" :
+                     v.reason == MDCU_R_REJECTED      ? "refused by device" :
+                     v.reason == MDCU_R_BAD_TYPE      ? "wrong type" :
+                     v.reason == MDCU_R_OUT_OF_RANGE  ? "out of range" : "bad");
+            break;
+        default:
+            snprintf(state, sizeof(state), "waiting");
+        }
+    }
+    snprintf(sub, sizeof(sub), "%s  %s", name, state);
+    set_tile_value(t, val);
+    set_tile_subtitle(t, sub);
+    set_tile_led(t, led);
+    if (t && t->value) lv_obj_set_style_text_color(t->value, col, 0);
+}
+
 /*****************************
  *        HEADER BAR
  *****************************/
@@ -856,7 +903,7 @@ static void protocols_create(lv_obj_t *parent)
     pr_target   = create_tile(parent, 1, 0, "TARGET",       "--",           "ip:port slave");
     pr_success  = create_tile(parent, 2, 0, "SUCCESS",      "0",            "successful reads");
     pr_errors   = create_tile(parent, 0, 1, "ERRORS",       "0",            "read failures");
-    pr_regs     = create_tile(parent, 1, 1, "REGISTERS",    "--",           "first 4 values");
+    pr_regs     = create_tile(parent, 1, 1, "READ 1",       "--",           "configure on web UI");
 
     /* Configuration is done via the web UI — show a hint tile here. */
     pr_settings = create_tile(parent, 2, 1, "WEB UI", "Configure", "via browser");
@@ -1197,28 +1244,16 @@ static void protocols_update(void)
         set_tile_subtitle(&pr_target, buf);
     }
 
-    /* First read entry preview: its value, or what is wrong with it. */
+    /* First enabled read. */
     {
         mb_read_t e;
         int shown = 0;
         for (int i = 0; i < mv_read_count(); i++) {
             if (mv_get_read(i, &e) == 0 && e.enabled) {
-                mdcu_tag_val_t v;
-                const char *nm = e.name[0] ? e.name : "read";
-                bool good = mv_get_value(i, &v) == 0 && v.quality == MDCU_Q_GOOD;
-                if (!good)
-                    snprintf(buf, sizeof(buf), "%s", nm);
-                else if (e.dtype == MB_DT_STR)
-                    snprintf(buf, sizeof(buf), "%s = %.40s", nm, v.str);
-                else if (e.dtype == MB_DT_BOOL)
-                    snprintf(buf, sizeof(buf), "%s = %s", nm, v.raw.u ? "ON" : "OFF");
-                else
-                    snprintf(buf, sizeof(buf), "%s = %.10g", nm, v.value);
-                set_tile_value(&pr_regs, buf);
-                snprintf(buf, sizeof(buf), "%s @P%u%s", mb_fn_label(e.fn), e.pool_address,
-                         good ? "" : "  no valid value");
-                set_tile_subtitle(&pr_regs, buf);
-                set_tile_led(&pr_regs, good ? COL_LED_GREEN : COL_LED_OFF);
+                mdcu_tag_ref_t ref;
+                int has = mv_get_tag(i, &ref) == 0;
+                snprintf(buf, sizeof(buf), "%s %u", mb_fn_label(e.fn), e.address);
+                set_tile_tag(&pr_regs, has ? &ref : NULL, e.name[0] ? e.name : "read", buf);
                 shown = 1;
                 break;
             }
@@ -1276,25 +1311,16 @@ static void dlms_update(void)
     /* Meter id (logical device name) */
     set_tile_value(&dl_meter, data.meter_id[0] ? data.meter_id : "--");
 
-    /* First three enabled reads -> tiles READ 1..3: "value unit", subtitle
-     * "NAME  OBIS".  Value shown = raw * multiplier (the pool keeps raw). */
+    /* First three enabled reads -> tiles READ 1..3. */
     {
         tile_t *rt[3] = { &dl_obis, &dl_errors, &dl_settings };
         int slot = 0;
         for (int i = 0; i < dv_read_count() && slot < 3; i++) {
             dlc_read_t e;
             if (dv_get_read(i, &e) != 0 || !e.enabled) continue;
-            double v;
-            if (dv_get_last_value(i, &v) == 0) {
-                snprintf(buf, sizeof(buf), "%.6g %s", v * e.multiplier, e.unit);
-                set_tile_value(rt[slot], buf);
-                set_tile_led(rt[slot], dv_is_connected() ? COL_LED_GREEN : COL_LED_OFF);
-            } else {
-                set_tile_value(rt[slot], "--");
-                set_tile_led(rt[slot], conn.enabled ? COL_LED_YELLOW : COL_LED_OFF);
-            }
-            snprintf(buf, sizeof(buf), "%s  %s", e.name, e.obis);
-            set_tile_subtitle(rt[slot], buf);
+            mdcu_tag_ref_t ref;
+            int has = dv_get_tag(i, &ref) == 0;
+            set_tile_tag(rt[slot], has ? &ref : NULL, e.name[0] ? e.name : "read", e.obis);
             slot++;
         }
         for (; slot < 3; slot++) {

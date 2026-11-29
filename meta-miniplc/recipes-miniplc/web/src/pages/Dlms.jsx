@@ -1,18 +1,19 @@
 import { useEffect, useState } from "react";
 import {
   getDlmsConfig, saveDlmsConfig, getDlmsStatus,
-  DATA_TYPES, DT, OBIS_PRESETS, decodeWords, dlmsBadge,
+  DATA_TYPES, DT, OBIS_PRESETS, dlmsBadge,
 } from "../api/dlms.js";
-import { getRegs } from "../api/regs.js";
 import { usePoll } from "../hooks/usePoll.js";
+import { useTags } from "../hooks/useTags.js";
+import { deviceNameOk, rawText, slug, tagsOfReadings, valueText } from "../domain/tags.js";
+import { Quality, TagValue } from "../components/Quality.jsx";
 
 /*
  * DLMS / COSEM --- configure the device as a DLMS CLIENT (master) that reads
  * smart meters over DLMS/TCP (IEC 62056-47).  LIVE: wired to the firmware REST
  * server (GET/POST /api/config/dlms/master and .../status).  The poller is the
- * separate dlms-poller process; it mirrors each reading into the register pool
- * and the table below reads those pool words back, so what you see is what the
- * REST API and touchscreen see.
+ * separate dlms-poller process; it stores each reading as a tag and the table below
+ * shows those tags, so what you see is what the REST API and touchscreen see.
  *
  * Supported today: Data and Register objects (attribute 2 = value), no
  * authentication or LOW (password) authentication.  Ciphering / HLS and serial
@@ -59,12 +60,6 @@ function relTime(epochSec) {
   if (diff < 60) return `${diff}s ago`;
   if (diff < 3600) return `${Math.floor(diff / 60)}m ago`;
   return `${Math.floor(diff / 3600)}h ago`;
-}
-
-function fmt(n) {
-  if (n == null) return "—";
-  const x = typeof n === "bigint" ? Number(n) : n;
-  return x.toLocaleString(undefined, { maximumFractionDigits: 6 });
 }
 
 // ---- live status card ------------------------------------------------------
@@ -219,17 +214,6 @@ function EntryEditor({ entry, onSave, onCancel }) {
   );
 }
 
-// ---- live values: read the pool words behind the saved readings -----------
-function useLiveRegs(saved) {
-  const live = saved.filter((r) => r.enabled && words(r) > 0);
-  const lo = live.length ? Math.min(...live.map((r) => r.poolAddress)) : 0;
-  const hi = live.length ? Math.max(...live.map((r) => r.poolAddress + words(r))) : 0;
-  const span = hi - lo;
-  const ok = live.length > 0 && span > 0 && span <= 500;
-  const { data } = usePoll(() => (ok ? getRegs(lo, span) : Promise.resolve(null)), 2000, [lo, span, ok]);
-  return { ok, lo, span, data, tooWide: live.length > 0 && span > 500 };
-}
-
 function poolErrors(reads) {
   const errs = [];
   for (const r of reads) {
@@ -278,11 +262,9 @@ export default function Dlms() {
   };
   useEffect(() => { load(); }, []);
 
-  const live = useLiveRegs(saved);
-  // The pool keeps the last values after the link drops, so they only count as
-  // live while the master is connected.
+  const { tags } = useTags(2000);
+  const tagOf = tagsOfReadings(saved, tags, "dlms");
   const { data: statusData } = usePoll(getDlmsStatus, 2000);
-  const linkUp = !!statusData?.status?.connected;
 
   const setC = (k, coerce = (v) => v) => (ev) => {
     const v = ev.target.type === "checkbox" ? ev.target.checked : ev.target.value;
@@ -331,24 +313,19 @@ export default function Dlms() {
   const errs = poolErrors(reads);
   const warns = poolWarnings(reads);
   const lowNoPw = conn.authentication === "low" && !conn.password && !conn.passwordSet;
-  const canSave = dirty && !saving && errs.length === 0 && !lowNoPw && reads.length <= 32;
+  const canSave = dirty && !saving && errs.length === 0 && !lowNoPw && reads.length <= 32 && deviceNameOk(conn.deviceName);
 
-  const valueFor = (r) => {
-    if (!linkUp || !live.ok || !live.data || live.data.source !== "live") return null;
-    const off = r.poolAddress - live.lo;
-    if (off < 0 || off + words(r) > live.data.values.length) return null;
-    const raw = decodeWords(live.data.values.slice(off, off + words(r)), r.dataType);
-    return raw == null ? null : { raw, scaled: Number(raw) * r.multiplier };
-  };
   // Live values reflect the *saved* config; hide them for rows edited since.
-  const isSaved = (r) => saved.some((s) => s.id === r.id && s.poolAddress === r.poolAddress
+  const isSaved = (r) => saved.some((s) => s.id === r.id && s.enabled === r.enabled && s.obis === r.obis
+    && s.attribute === r.attribute && s.objectType === r.objectType && s.poolAddress === r.poolAddress
     && s.dataType === r.dataType && s.multiplier === r.multiplier);
+  const nGood = Object.values(tagOf).filter((t) => t.quality === "good").length;
 
   return (
     <>
       <p className="text-secondary mb-3">
         Read smart meters over DLMS/COSEM (IEC 62056) — the device is the client.
-        Readings are mirrored into the register pool and shown live below and on the touchscreen.
+        Every reading becomes a tag, shown live below, on the Tags page and on the touchscreen.
       </p>
 
       <div className="row g-3">
@@ -367,6 +344,14 @@ export default function Dlms() {
               </div>
             </div>
 
+            <div className="row g-3">
+              <div className="col-6">
+                <Field label="Device name" hint={deviceNameOk(conn.deviceName) ? `Tags: ${conn.deviceName}.${slug(reads[0]?.name) || "name"}` : "Letters a-z first, then a-z 0-9 _ (max 20)"}>
+                  <input className={`form-control form-control-sm ${deviceNameOk(conn.deviceName) ? "" : "is-invalid"}`} maxLength={20}
+                    value={conn.deviceName} onChange={setC("deviceName")} />
+                </Field>
+              </div>
+            </div>
             <div className="row g-3">
               <div className="col-6">
                 <Field label="Meter IP address">
@@ -452,8 +437,11 @@ export default function Dlms() {
         <div className="d-flex align-items-center justify-content-between mb-2">
           <div className="mdcu-stat-label mb-0">
             Readings <span className="text-secondary">· {reads.length}</span>
-            {live.ok && linkUp && <span className="badge text-bg-success ms-2">live</span>}
-            {live.ok && !linkUp && <span className="badge text-bg-secondary ms-2">no live data</span>}
+            {Object.keys(tagOf).length > 0 && (
+              <span className={`badge ms-2 text-bg-${nGood === Object.keys(tagOf).length ? "success" : nGood ? "warning" : "secondary"}`}>
+                {nGood} of {Object.keys(tagOf).length} good
+              </span>
+            )}
           </div>
           <button className="btn btn-outline-primary btn-sm" disabled={reads.length >= 32}
             onClick={() => setEditing({ ...BLANK_ENTRY, poolAddress: nextFreePool(reads) })}>
@@ -467,14 +455,14 @@ export default function Dlms() {
                 <th style={{ width: 36 }}></th>
                 <th>Name</th><th>OBIS</th><th>Object</th><th>Type</th>
                 <th className="text-end">Pool</th>
-                <th className="text-end">Raw</th><th className="text-end">Value</th><th></th>
+                <th className="text-end">Raw</th><th className="text-end">Value</th><th className="ps-3">Quality</th><th></th>
               </tr>
             </thead>
             <tbody>
               {reads.map((r) => {
                 const w = words(r);
                 const poolCell = w > 1 ? `${r.poolAddress}–${r.poolAddress + w - 1}` : `${r.poolAddress}`;
-                const v = r.enabled && isSaved(r) ? valueFor(r) : null;
+                const t = isSaved(r) ? tagOf[r.id] : null;
                 return (
                   <tr key={r.id} className={r.enabled ? "" : "opacity-50"}>
                     <td>
@@ -486,10 +474,9 @@ export default function Dlms() {
                     <td className="small">{r.objectType === "data" ? "Data" : "Register"} <span className="text-secondary">a{r.attribute}</span></td>
                     <td className="small">{DT[r.dataType]?.label}</td>
                     <td className="text-end font-monospace small">{poolCell}</td>
-                    <td className="text-end font-monospace small text-secondary">{v ? fmt(v.raw) : "—"}</td>
-                    <td className="text-end fw-semibold">
-                      {v ? <>{fmt(v.scaled)} <span className="text-secondary fw-normal small">{r.unit}</span></> : "—"}
-                    </td>
+                    <td className="text-end font-monospace small text-secondary">{t ? rawText(t) : "—"}</td>
+                    <td className="text-end fw-semibold text-nowrap">{t ? <TagValue tag={t} text={valueText(t)} /> : "—"}</td>
+                    <td className="ps-3"><Quality tag={t} /></td>
                     <td className="text-end text-nowrap">
                       <button className="btn btn-link btn-sm p-0 me-2 text-secondary" title="Edit" onClick={() => setEditing(r)}><i className="bi bi-pencil" /></button>
                       <button className="btn btn-link btn-sm p-0 me-2 text-secondary" title={r.enabled ? "Disable" : "Enable"} onClick={() => toggleEntry(r.id)}><i className={`bi ${r.enabled ? "bi-pause" : "bi-play"}`} /></button>
@@ -499,14 +486,11 @@ export default function Dlms() {
                 );
               })}
               {reads.length === 0 && (
-                <tr><td colSpan={9} className="text-center text-secondary small py-3">No readings. Add one to start polling the meter.</td></tr>
+                <tr><td colSpan={10} className="text-center text-secondary small py-3">No readings. Add one to start polling the meter.</td></tr>
               )}
             </tbody>
           </table>
         </div>
-        {live.tooWide && (
-          <div className="form-text small mt-2">Live values hidden: the readings' pool addresses span more than 500 registers.</div>
-        )}
       </div>
 
       {editing && <EntryEditor entry={editing} onSave={onEditorSave} onCancel={() => setEditing(null)} />}

@@ -18,7 +18,7 @@ int  mv_get_read(int idx, mb_read_t *out);
 int  mv_get_data(modbus_data_t *out);
 bool mv_poller_running(void);
 bool mv_is_connected(void);             /* link up and poller running */
-/* First element of reading idx with its quality. -1 if it has no tag. */
-int  mv_get_value(int idx, mdcu_tag_val_t *out);
+/* The tag of reading idx (value, unit and quality come from it). -1 if none. */
+int  mv_get_tag(int idx, mdcu_tag_ref_t *out);
 
 #endif /* _MODBUS_VIEW_H_ */

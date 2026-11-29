@@ -15,6 +15,8 @@
 #ifndef _DLMS_VIEW_H_
 #define _DLMS_VIEW_H_
 
+#include <mdcu_tag.h>
+
 #include "dlms_config.h"
 
 /* Re-read the config file if it changed since last time (cheap; mtime-gated). */
@@ -36,8 +38,7 @@ bool dv_poller_running(void);
 /* Link up AND poller running (a dead poller can't clear its own flag). */
 bool dv_is_connected(void);
 
-/* Latest raw (unscaled) value for read idx, decoded from the pool by its
- * dtype. Returns 0 on success, -1 if idx is invalid or the link is down. */
-int  dv_get_last_value(int idx, double *out);
+/* The tag of read idx (value, unit and quality come from it). -1 if none. */
+int  dv_get_tag(int idx, mdcu_tag_ref_t *out);
 
 #endif /* _DLMS_VIEW_H_ */

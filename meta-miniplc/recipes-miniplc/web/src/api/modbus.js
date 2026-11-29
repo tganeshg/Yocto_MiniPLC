@@ -13,7 +13,7 @@
  * though a different process owns the socket.
  *
  * Config document shape:
- *   connection: { enabled:bool, ip:str, port:int, pollMs:int }
+ *   connection: { enabled:bool, deviceName:str (first part of its tags), ip:str, port:int, pollMs:int }
  *   reads[]:    { id, name, enabled, unitId, fn, address, dataType,
  *                 quantity, wordOrder, bit, length, enum, multiplier,
  *                 poolAddress }
@@ -74,6 +74,7 @@ function normConn(c) {
   c = c || {};
   return {
     enabled:    !!c.enabled,
+    deviceName: String(c.deviceName ?? "modbus1"),
     transport:  normTransport(c.transport),
     ip:         String(c.ip ?? ""),
     port:       Number(c.port ?? 502),
@@ -134,6 +135,7 @@ function toWire(config) {
   return {
     connection: {
       enabled:    !!c.enabled,
+      deviceName: String(c.deviceName ?? "").trim(),
       transport:  normTransport(c.transport),
       ip:         String(c.ip ?? "").trim(),
       port:       Number(c.port),

@@ -110,7 +110,16 @@ low word first like DLMS. One bad reading or silent unit no longer stops the oth
 never answers no longer holds up the screen. The supervisor is shared with
 `dlms-poller` (`driver-common/`), the settings parser with the firmware and HMI
 (`modbus-common/`). On the Pi: `tests/modbus/` 42/42 (Modbus TCP; RTU untested) and
-all earlier tests pass. Next: step 6, Tags page and HMI/Status on tags.
+all earlier tests pass. 
+**Step 6 done (2026-11-29): web and HMI on tags.** New Tags page (search, filter,
+edit label / unit / scale / offset / stale limit / description), device name on the
+Modbus and DLMS pages, and quality per reading on the Status and DLMS pages. The HMI
+(r20) shows tags with one generic tile function: stale or bad values dimmed with
+their state. Checked in the browser (light, dark, phone width, firmware stopped,
+poller stopped); the HMI tiles still have to be looked at on the touchscreen.
+`plc-firmware` r10. All tests pass on the Pi: Modbus 42/42, DLMS tags 28/28, tags API
+81/81, pool 164/164, DLMS 7/7, faults 18/18, DLMS REST 39/39, time zone 24/24.
+**The tag phase is complete; no full image built with it yet.**
 
 ---
 

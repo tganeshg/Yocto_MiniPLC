@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { getMasterConfig, saveMasterConfig, getMasterStatus, modbusBadge } from "../api/modbus.js";
 import { usePoll } from "../hooks/usePoll.js";
+import { deviceNameOk, slug } from "../domain/tags.js";
 
 /*
  * Modbus --- protocol configuration page with two roles:
@@ -444,8 +445,14 @@ function MasterTab() {
               </div>
             </div>
 
+            <div className="row g-3"><div className="col-6">
+            <Field label="Device name" hint={deviceNameOk(conn.deviceName) ? `Tags: ${conn.deviceName}.${slug(reads[0]?.name) || "name"}` : "Letters a-z first, then a-z 0-9 _ (max 20)"}>
+                <input className={`form-control form-control-sm ${deviceNameOk(conn.deviceName) ? "" : "is-invalid"}`} maxLength={20}
+                  value={conn.deviceName} onChange={setC("deviceName")} />
+              </Field>
+            </div><div className="col-6">
             <Field label="Transport">
-              <div className="btn-group btn-group-sm" role="group">
+              <div className="btn-group btn-group-sm d-flex" role="group">
                 {["tcp", "rtu"].map((t) => (
                   <button
                     key={t}
@@ -458,6 +465,7 @@ function MasterTab() {
                 ))}
               </div>
             </Field>
+            </div></div>
 
             {conn.transport === "tcp" ? (
               <div className="row g-3">
@@ -534,7 +542,7 @@ function MasterTab() {
             )}
 
             <div className="d-flex align-items-center gap-2 mt-2">
-              <button className="btn btn-primary btn-sm" disabled={!dirty || saving || errs.length > 0} onClick={onSave}>
+              <button className="btn btn-primary btn-sm" disabled={!dirty || saving || errs.length > 0 || !deviceNameOk(conn.deviceName)} onClick={onSave}>
                 {saving && <span className="spinner-border spinner-border-sm me-1" role="status" />}
                 Save &amp; Apply
               </button>

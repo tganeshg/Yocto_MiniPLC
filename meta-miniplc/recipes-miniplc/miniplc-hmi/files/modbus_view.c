@@ -77,14 +77,11 @@ int mv_get_data(modbus_data_t *out)
     return 0;
 }
 
-int mv_get_value(int idx, mdcu_tag_val_t *out)
+int mv_get_tag(int idx, mdcu_tag_ref_t *out)
 {
     refresh();
     if (!out || idx < 0 || idx >= cfg_n) return -1;
     const mb_read_t *r = &cfg_reads[idx];
-    mdcu_tag_ref_t ref;
-    if (mdcu_tag_match("modbus", mbc_origin(&cfg_conn, r), r->pool_address,
-                       (mdcu_tag_type_t)mb_tag_type(r->dtype), 0, &ref) != 0)
-        return -1;
-    return mdcu_tag_read(&ref, 0, out);
+    return mdcu_tag_match("modbus", mbc_origin(&cfg_conn, r), r->pool_address,
+                          (mdcu_tag_type_t)mb_tag_type(r->dtype), 0, out);
 }

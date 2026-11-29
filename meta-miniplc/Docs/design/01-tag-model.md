@@ -268,7 +268,7 @@ Each step is tested and can be committed alone.
 | 3 | Registry + REST in `plc-firmware` (**done 2026-11-29**) | REST test on the Pi |
 | 4 | `dlms-poller` writes tags, HMI writes `sys.*` (**done 2026-11-29**) | Existing DLMS tests + one failing reading, hang and kill give bad/stale |
 | 5 | `modbus-poller`, word order, removal from HMI (**done 2026-11-29**) | New Modbus test replacing the stale Phase 1 one; HMI stays responsive with a dead device |
-| 6 | Web Tags page, Status and HMI on tags | Checked live on the Pi with the simulators |
+| 6 | Web Tags page, Status and HMI on tags (**done 2026-11-29**, HMI not yet seen on the screen) | Checked live on the Pi with the simulators |
 
 ## 11. Later phases: what this must not block
 

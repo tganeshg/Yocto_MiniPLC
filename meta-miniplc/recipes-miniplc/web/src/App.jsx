@@ -4,6 +4,7 @@ import Overview from "./pages/Overview.jsx";
 import Modbus from "./pages/Modbus.jsx";
 import Dlms from "./pages/Dlms.jsx";
 import Status from "./pages/Status.jsx";
+import Tags from "./pages/Tags.jsx";
 import Settings from "./pages/Settings.jsx";
 import Placeholder from "./pages/Placeholder.jsx";
 import { NAV_LEAVES } from "./layout/navModel.js";
@@ -15,13 +16,13 @@ const PAGES = {
   "/protocols/modbus": <Modbus />,
   "/protocols/dlms": <Dlms />,
   "/status": <Status />,
+  "/tags": <Tags />,
   "/settings": <Settings />,
 };
 
 /*
  * App --- route table generated from navModel.js so every sidebar entry has a
- * matching route. Overview is the only implemented page; the rest render a
- * roadmap placeholder and are filled in section by section.
+ * matching route. Pages not in PAGES render a roadmap placeholder.
  */
 const page = (title, element) => <AppShell title={title}>{element}</AppShell>;
 

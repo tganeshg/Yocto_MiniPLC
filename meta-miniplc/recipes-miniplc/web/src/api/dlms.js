@@ -10,11 +10,11 @@
  *   `connected` is false whenever the poller is not running. The pool keeps the
  *   last values, so show them as live only while `connected`.
  *
- * The poller is its own process (dlms-poller); it shares live state through the
- * register pool, which is also where the values land (see decodeWords()).
+ * The poller is its own process (dlms-poller); values are read as tags, see
+ * api/tags.js.
  *
  * Config document:
- *   connection: { enabled, ip, port, clientAddress, serverAddress,
+ *   connection: { enabled, deviceName (first part of its tags), ip, port, clientAddress, serverAddress,
  *                 authentication: "none"|"low", pollMs, passwordSet }
  *     - the LOW-auth password is write-only: GET never returns it (only
  *       `passwordSet`), and an empty password on POST keeps the stored one.
@@ -74,6 +74,7 @@ function normConn(c) {
   c = c || {};
   return {
     enabled:        !!c.enabled,
+    deviceName:     String(c.deviceName ?? "meter1"),
     ip:             String(c.ip ?? ""),
     port:           Number(c.port ?? 4059),
     clientAddress:  Number(c.clientAddress ?? 16),
@@ -112,6 +113,7 @@ function toWire(config) {
   const c = config.connection || {};
   const conn = {
     enabled:        !!c.enabled,
+    deviceName:     String(c.deviceName ?? "").trim(),
     ip:             String(c.ip ?? "").trim(),
     port:           Number(c.port),
     clientAddress:  Number(c.clientAddress),
@@ -184,41 +186,4 @@ export function dlmsBadge(st) {
   if (st?.enabled && !st.pollerRunning) return { state: "err", text: "Poller not running" };
   if (st?.enabled) return { state: "err", text: "Disconnected" };
   return { state: "warn", text: "Disabled" };
-}
-
-/* ---- pool decoding ------------------------------------------------------ */
-
-/**
- * Decode a value dlms-poller mirrored into the pool. The DLMS master uses the
- * pool's native typed layout: multi-word values are stored LOW word first.
- * @param {number[]} w  16-bit words starting at the entry's pool address
- * @returns {number|bigint|null}
- */
-export function decodeWords(w, dataType) {
-  const n = DT[dataType]?.words;
-  if (!n || !w || w.length < n) return null;
-  const u16 = (i) => w[i] & 0xffff;
-  switch (dataType) {
-    case "uint16": return u16(0);
-    case "int16":  return (u16(0) << 16) >> 16;
-    case "uint32": return ((u16(1) << 16) | u16(0)) >>> 0;
-    case "int32":  return (u16(1) << 16) | u16(0);
-    case "uint64":
-    case "int64": {
-      let v = 0n;
-      for (let i = 3; i >= 0; i--) v = (v << 16n) | BigInt(u16(i));
-      return dataType === "int64" ? BigInt.asIntN(64, v) : v;
-    }
-    case "float32": {
-      const dv = new DataView(new ArrayBuffer(4));
-      dv.setUint16(0, u16(1)); dv.setUint16(2, u16(0));
-      return dv.getFloat32(0);
-    }
-    case "float64": {
-      const dv = new DataView(new ArrayBuffer(8));
-      for (let i = 0; i < 4; i++) dv.setUint16(i * 2, u16(3 - i));
-      return dv.getFloat64(0);
-    }
-    default: return null;
-  }
 }
