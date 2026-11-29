@@ -22,7 +22,7 @@ GURUX_SRC="${GURUX_SRC:-$(ls -d "$TREE"/build/tmp/work/*/gurux-dlms/*/git/develo
 
 OUT="$(mktemp -d)"
 SIM_PID=""
-cleanup() { [ -n "$SIM_PID" ] && kill "$SIM_PID" 2>/dev/null || true; rm -rf "$OUT" /dev/shm/mdcu_pool; }
+cleanup() { [ -n "$SIM_PID" ] && kill "$SIM_PID" 2>/dev/null || true; rm -rf "$OUT" /dev/shm/mdcu_pool.v2; }
 trap cleanup EXIT
 
 echo "== build (host gcc), gurux from $GURUX_SRC"

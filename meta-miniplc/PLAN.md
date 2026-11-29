@@ -79,9 +79,13 @@ pool mirror) — see the NTP section below.
 **Next phase:** tag model (on-device Unified Namespace), see
 `Docs/design/01-tag-model.md` (approved 2026-11-29).
 
-**Known bug (found 2026-11-29, not fixed yet):** the pool's global lock is unsafe
-with several writer processes: torn reads, and a writer killed mid-write hangs
-every multi-word reader until reboot. Reproduced on the Pi; fix is step 1 of that design.
+**Step 1 done (2026-11-29): pool lock fix**, `libmdcu-pool` r3. The old global
+seqlock was unsafe with several writer processes (torn reads; a writer killed
+mid-write hung every multi-word reader). Now a robust, priority-inheriting mutex
+plus seqlock, with a 100 ms limit if a writer is frozen, and a locked pool
+creation. The segment is now `/dev/shm/mdcu_pool.v2`. `tests/pool/` passes on the
+PC and the Pi; on the Pi with the new library: DLMS 7/7, faults 18/18, DLMS REST
+39/39, time zone 24/24. Not yet in a flashed image (library swapped on the Pi).
 
 ---
 

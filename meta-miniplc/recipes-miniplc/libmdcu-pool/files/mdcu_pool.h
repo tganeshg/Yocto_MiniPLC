@@ -9,7 +9,7 @@
  *   - LVGL HMI
  *   - REST API / web UI
  *
- * Backing store: /dev/shm/mdcu_pool (POSIX shm), mmap'd by every consumer.
+ * Backing store: /dev/shm/mdcu_pool.v2 (POSIX shm), mmap'd by every consumer.
  * Storage layout: 50,000 × uint16_t in native (little-endian on ARMv6) order.
  * All wire-format byte/word swaps happen at the protocol boundary — never
  * inside the pool.
@@ -28,8 +28,14 @@
  *
  * Concurrency:
  *   - Single-word ops (bit/u8/u16) are atomic at the CPU level (ARMv6 LDREX*).
- *   - Multi-word ops (u32/u64/f32/f64 and bulk) are protected by a single
- *     global seqlock — readers spin on mismatch; writers bump twice.
+ *   - Multi-word ops (u32/u64/f32/f64 and bulk) are never torn: writers in
+ *     all processes are serialised by one robust mutex, readers use a seqlock
+ *     and take the mutex only if they keep losing. A process dying at any
+ *     point cannot block the others.
+ *   - If a writer is *stopped* mid-write, others give up after ~100 ms: writes
+ *     return -1 and mdcu_read_block() returns -1 (errno = ETIMEDOUT); the
+ *     scalar getters return what is there, possibly torn, with errno set.
+ *   - Do not call from a signal handler.
  *   - One writer per range is enforced by config, not by the library.
  */
 #ifndef MDCU_POOL_H
@@ -44,7 +50,11 @@ extern "C" {
 
 #define MDCU_POOL_REGS     50000U
 #define MDCU_POOL_BYTES    (MDCU_POOL_REGS * 2U)
-#define MDCU_SHM_NAME      "/mdcu_pool"
+/* The number is the shared-memory layout, see mdcu_pool.c. Every process that
+ * uses the pool must be built against the same one. Overridable for tests. */
+#ifndef MDCU_SHM_NAME
+#define MDCU_SHM_NAME      "/mdcu_pool.v2"
+#endif
 
 /* ===== lifecycle ======================================================= */
 
@@ -74,7 +84,8 @@ int64_t  mdcu_get_i64 (uint32_t reg);
 double   mdcu_get_f64 (uint32_t reg);
 
 /* ===== writes ========================================================== */
-/* Return 0 on success, -1 + errno=ERANGE on out-of-bounds. */
+/* Return 0 on success, -1 + errno on failure (ERANGE out of bounds, ENODEV not
+ * open, ETIMEDOUT lock unavailable for multi-word writes). */
 
 int mdcu_set_bit (uint32_t reg, uint8_t bit,  bool v);
 int mdcu_set_u8  (uint32_t reg, uint8_t half, uint8_t v);

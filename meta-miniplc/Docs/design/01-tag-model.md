@@ -85,6 +85,8 @@ mid-write. So does any crash or forced kill.
   lock to the next process, which repairs the counter.
 - Readers stay lock-free. After 64 failed tries a reader takes the mutex once
   instead of spinning.
+- Waiting for the mutex is limited to 100 ms, in case a writer is frozen (not
+  dead) while holding it. Writes and block reads then return an error.
 - Pool creation is serialised with a file lock. Today two processes starting
   together can both initialise it.
 - The segment is renamed `/mdcu_pool.v2`, so an old binary can never map or wipe
@@ -245,7 +247,7 @@ Each step is tested and can be committed alone.
 
 | Step | Work | Proof |
 |---|---|---|
-| 1 | Pool lock fix | Stress and kill test on PC and Pi; all current tests still pass |
+| 1 | Pool lock fix (**done 2026-11-29**) | Stress and kill test on PC and Pi; all current tests still pass |
 | 2 | Tag table in `libmdcu-pool` | Host unit test: snapshot consistency, stale, refused late writes, rebuild |
 | 3 | Registry + REST in `plc-firmware` | REST test on the Pi |
 | 4 | `dlms-poller` writes tags | Existing DLMS tests + one failing reading, hang and kill give bad/stale |

@@ -30,7 +30,7 @@ PC      = mdcu-pool.pc
 all: $(SOFILE) $(PC)
 
 $(SOFILE): $(SRCS) $(HDRS)
-	$(CC) $(CFLAGS) -fPIC -shared -Wl,-soname,$(SONAME) -o $@ $(SRCS) $(LDFLAGS) -lrt
+	$(CC) $(CFLAGS) -fPIC -shared -Wl,-soname,$(SONAME) -o $@ $(SRCS) $(LDFLAGS) -lrt -lpthread
 
 $(PC): $(PC_IN)
 	sed -e 's|@PREFIX@|$(PREFIX)|g'   \
