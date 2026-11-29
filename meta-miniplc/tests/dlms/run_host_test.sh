@@ -37,6 +37,12 @@ gcc -std=gnu11 -O1 -g -Wall -Wextra -Wno-unused-parameter -DDLMS_IGNORE_SERVER \
 # Surface warnings from OUR files only (Gurux's own are not ours to fix).
 grep -E "(dlms_master|dlms_config|dlms_gurux_bridge|dlms_host_test)\.c.*(warning|error)" "$OUT/build.log" || true
 
+echo "== value conversion"
+gcc -std=gnu11 -O1 -g -Wall -Wextra -DMDCU_SHM_NAME='"/mdcu_pool_dlmstest"' \
+    -I"$POLLER" -I"$LAYER/recipes-miniplc/dlms-common" -I"$POOL" -o "$OUT/convert" \
+    "$HERE/host/dlms_convert_test.c" "$POOL/mdcu_pool.c" "$POOL/mdcu_tag.c" -lm -lrt -lpthread
+"$OUT/convert"
+
 echo "== start simulator on :$PORT"
 python3 -B "$HERE/dlms_sim.py" --port "$PORT" >"$OUT/sim.log" 2>&1 &
 SIM_PID=$!

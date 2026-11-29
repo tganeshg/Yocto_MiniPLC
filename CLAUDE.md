@@ -129,6 +129,7 @@ meta-miniplc/tests/dlms/run_host_test.sh        # needs: gcc, `pip install gurux
 python3 meta-miniplc/tests/dlms/dlms_selfcheck.py --start-sim   # checks the simulator itself
 python3 meta-miniplc/tests/dlms/run_phase3_api_test.py           # DLMS REST API on the Pi (PI_IP, default 10.42.0.252)
 python3 meta-miniplc/tests/dlms/run_fault_test.py                # kill/hang the poller + meter on the Pi, check status
+python3 meta-miniplc/tests/dlms/run_tags_test.py                 # meter -> tags -> REST, with faults, on the Pi
 python3 meta-miniplc/tests/dlms/dlms_sim.py --live              # demo meter with moving values (needs gurux-dlms)
 python3 meta-miniplc/tests/settings/run_timezone_test.py        # time zone REST API on the Pi
 PI_IP=10.42.0.252 meta-miniplc/tests/pool/run_pool_test.sh        # register pool + tag table, on the PC and the Pi

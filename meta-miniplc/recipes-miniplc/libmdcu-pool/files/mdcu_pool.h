@@ -9,7 +9,7 @@
  *   - LVGL HMI
  *   - REST API / web UI
  *
- * Backing store: /dev/shm/mdcu_pool.v3 (POSIX shm), mmap'd by every consumer.
+ * Backing store: /dev/shm/mdcu_pool.v4 (POSIX shm), mmap'd by every consumer.
  * Storage layout: 50,000 × uint16_t in native (little-endian on ARMv6) order.
  * All wire-format byte/word swaps happen at the protocol boundary — never
  * inside the pool.
@@ -53,7 +53,7 @@ extern "C" {
 /* The number is the shared-memory layout, see mdcu_pool.c. Every process that
  * uses the pool must be built against the same one. Overridable for tests. */
 #ifndef MDCU_SHM_NAME
-#define MDCU_SHM_NAME      "/mdcu_pool.v3"
+#define MDCU_SHM_NAME      "/mdcu_pool.v4"
 #endif
 
 /* ===== lifecycle ======================================================= */

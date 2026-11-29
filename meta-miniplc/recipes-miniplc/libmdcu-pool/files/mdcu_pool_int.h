@@ -12,7 +12,7 @@
 #include <stdint.h>
 
 #define MDCU_MAGIC      0x4D444355U   /* 'MDCU' */
-#define MDCU_VERSION    0x00030000U   /* major.minor */
+#define MDCU_VERSION    0x00040000U   /* major.minor */
 
 /* Lock-free attempts before a reader takes the lock instead of spinning. */
 #define MDCU_READ_TRIES 64

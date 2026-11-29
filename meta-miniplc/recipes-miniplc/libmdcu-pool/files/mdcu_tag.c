@@ -7,6 +7,8 @@
 
 #include <errno.h>
 #include <math.h>
+#include <stdarg.h>
+#include <stdio.h>
 #include <string.h>
 #include <time.h>
 
@@ -80,10 +82,22 @@ static uint64_t fnv(uint64_t h, const void *p, size_t n)
 }
 static uint64_t fingerprint(const mdcu_tag_desc_t *d)
 {
-    uint32_t k[4] = { d->address, d->count, mdcu_tag_elem_words(d), d->type };
+    uint32_t k[5] = { d->address, d->count, mdcu_tag_elem_words(d), d->type, d->origin };
     uint64_t h = fnv(0xcbf29ce484222325ULL, d->id, strlen(d->id) + 1);
     h = fnv(h, k, sizeof(k));
     return h ? h : 1;
+}
+
+uint32_t mdcu_tag_origin(const char *fmt, ...)
+{
+    char b[256];
+    va_list ap;
+    va_start(ap, fmt);
+    int n = vsnprintf(b, sizeof(b), fmt, ap);
+    va_end(ap);
+    if (n < 0) n = 0;
+    uint64_t h = fnv(0xcbf29ce484222325ULL, b, strnlen(b, sizeof(b)));
+    return (uint32_t)(h ^ (h >> 32));
 }
 
 /* ===== publisher ======================================================= */
@@ -224,6 +238,33 @@ int mdcu_tag_desc(const mdcu_tag_ref_t *ref, mdcu_tag_desc_t *out)
     } while (rd_retry(&r));
     if (r.failed) return -1;
     if (!live) { errno = ESTALE; return -1; }
+    return 0;
+}
+
+int mdcu_tag_match(const char *source, uint32_t origin, uint32_t address,
+                   mdcu_tag_type_t type, uint32_t from, mdcu_tag_ref_t *ref)
+{
+    if (!g_shm) { errno = ENODEV; return -1; }
+    if (!source || !ref) { errno = EINVAL; return -1; }
+    int found;
+    rd_t r = {0};
+    do {
+        rd_begin(&r);
+        found = 0;
+        uint32_t n = g_shm->tag_n <= MDCU_TAG_MAX ? g_shm->tag_n : 0;
+        for (uint32_t i = from; i < n; i++) {
+            const mdcu_tag_desc_t *d = &g_shm->tag[i].d;
+            if (d->origin == origin && d->address == address && d->type == (uint8_t)type &&
+                !strncmp(d->source, source, MDCU_TAG_SOURCE_LEN)) {
+                ref->slot = i;
+                ref->fp   = g_shm->tag[i].fp;
+                found = 1;
+                break;
+            }
+        }
+    } while (rd_retry(&r));
+    if (r.failed) return -1;
+    if (!found) { errno = ENOENT; return -1; }
     return 0;
 }
 

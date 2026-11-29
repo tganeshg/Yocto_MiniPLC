@@ -95,8 +95,15 @@ and the Pi regression tests above were rerun with the same result.
 built from the DLMS and Modbus settings plus four `sys.*` tags and served at
 `/api/tags` and `/api/tags/values`; edits are kept in `/etc/plc/tags.json`. A save
 now refuses repeated reading names, multiplier 0, and pool addresses used by the
-other protocol. No driver writes tags yet, so they show `waiting` (next: step 4,
-`dlms-poller`). `tests/tags/` passes on the Pi; 100 tags are served in 34-66 ms.
+other protocol. Drivers did not write tags yet at that point. `tests/tags/` passes on the Pi; 100 tags are served in 34-66 ms.
+
+**Step 4 done (2026-11-29): `dlms-poller` (r2) writes tags with quality**, and the
+HMI (r18) writes the `sys.*` tags. A value that does not fit its data type is now
+bad / out-of-range instead of wrapping. Each tag has an origin (meter + OBIS code), so
+a changed reading never shows the old quantity as good. Segment `mdcu_pool.v4`,
+`libmdcu-pool` r5, `plc-firmware` r8. On the Pi: `tests/dlms/run_tags_test.py` 28/28,
+tags API 81/81, pool tests and all earlier tests pass. Simulated meter only.
+Next: step 5, Modbus in its own process.
 
 ---
 

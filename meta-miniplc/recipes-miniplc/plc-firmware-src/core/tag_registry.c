@@ -4,6 +4,7 @@
 
 #include "tag_registry.h"
 #include "paths.h"
+#include "dlms_origin.h"
 
 #include <mdcu_pool.h>
 #include <mdcu_regmap.h>
@@ -248,6 +249,7 @@ static uint32_t from_dlms(struct json_object *doc, rtag_t *out, uint32_t max)
     char dev[TAG_DEVICE_LEN], name[NAME_MAX_LEN + 1];
     device_of(doc, TAG_DLMS_DEVICE, dev);
     uint32_t poll = poll_of(doc, 2000), n = 0;
+    struct json_object *c = get_obj(doc, "connection", json_type_object);
     struct json_object *arr = get_obj(doc, "reads", json_type_array);
     size_t cnt = arr ? json_object_array_length(arr) : 0;
     for (size_t i = 0; i < cnt && n < max; i++) {
@@ -273,6 +275,10 @@ static uint32_t from_dlms(struct json_object *doc, rtag_t *out, uint32_t max)
         t->d.type    = (uint8_t)type;
         t->d.address = (uint32_t)get_int(e, "poolAddress", MDCU_RNG_R_BASE);
         t->d.scale   = get_num(e, "multiplier", 1.0);
+        t->d.origin  = dlc_origin(get_str(c, "ip", ""), (uint16_t)get_int(c, "port", 4059),
+                                  (uint16_t)get_int(c, "clientAddress", 16),
+                                  (unsigned)get_int(c, "serverAddress", 1), obis, (uint8_t)attr,
+                                  !strcmp(get_str(e, "objectType", "register"), "data"));
         t->enabled   = get_bool(e, "enabled", true);
     }
     return n;

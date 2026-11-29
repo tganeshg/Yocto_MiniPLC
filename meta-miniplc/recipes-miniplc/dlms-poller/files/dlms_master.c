@@ -1,12 +1,14 @@
 /**
  * @file dlms_master.c
  * DLMS/COSEM master poller. Owns one meter association + a read list, polls it,
- * mirrors values into the register pool and publishes status + meter id into
- * the SYS pool slots. All Gurux specifics are behind dlms_gurux_bridge.h.
+ * stores values in its tags (value + quality, see mdcu_tag.h) and publishes
+ * status + meter id into the SYS pool slots. All Gurux specifics are behind dlms_gurux_bridge.h.
  * Config comes from dlc_config_load() (dlms_config.c); no Gurux in the parser.
  */
 
 #define _GNU_SOURCE
+#include <errno.h>
+#include <float.h>
 #include <inttypes.h>
 #include <math.h>
 #include <stdio.h>
@@ -16,8 +18,10 @@
 
 #include <mdcu_pool.h>
 #include <mdcu_regmap.h>
+#include <mdcu_tag.h>
 
 #include "dlms_master.h"
+#include "dlms_origin.h"
 #include "dlms_gurux_bridge.h"
 
 /* Per-reply wait. */
@@ -42,6 +46,11 @@ static gxb_session *session;
 static uint64_t     next_poll_ms;
 static uint64_t     next_connect_ms;
 
+static mdcu_tag_ref_t tag[DLC_MAX_READS];
+static bool           has_tag[DLC_MAX_READS];
+static uint32_t       tag_gen;               /* table the handles are from */
+static bool           tag_bound;
+
 /**********************
  *  HELPERS
  **********************/
@@ -58,6 +67,66 @@ void dlc_heartbeat(void)
         return;
     uint32_t s = (uint32_t)(now_ms() / 1000u);
     (void)mdcu_set_u32(MDCU_SYS_DLM_ALIVE_SEC, s ? s : 1u);   /* 0 = stopped */
+}
+
+/* ---- tags (mdcu_tag.h) ---- */
+
+static mdcu_tag_type_t tag_type(dlc_dtype_t dt)
+{
+    switch (dt) {
+    case DLC_DT_U16: return MDCU_TT_U16;
+    case DLC_DT_I16: return MDCU_TT_I16;
+    case DLC_DT_U32: return MDCU_TT_U32;
+    case DLC_DT_I32: return MDCU_TT_I32;
+    case DLC_DT_U64: return MDCU_TT_U64;
+    case DLC_DT_I64: return MDCU_TT_I64;
+    case DLC_DT_F32: return MDCU_TT_F32;
+    default:         return MDCU_TT_F64;
+    }
+}
+
+/* Find the tag of every reading, again whenever the table was republished. */
+static void bind_tags(void)
+{
+    uint32_t g = mdcu_tag_generation();
+    if (tag_bound && g == tag_gen)
+        return;
+    uint32_t from = 0;
+    int found = 0, want = 0;
+    for (int i = 0; i < read_n; i++) {
+        const dlc_read_t *e = &reads[i];
+        has_tag[i] = false;
+        if (!e->enabled)
+            continue;
+        want++;
+        uint32_t o = dlc_origin(conn.ip_address, conn.port, conn.client_address,
+                                (unsigned)conn.server_address, e->obis, e->attribute,
+                                e->obj_type == DLC_OBJ_DATA);
+        if (mdcu_tag_match("dlms", o, e->pool_address, tag_type(e->dtype), from, &tag[i]) == 0) {
+            has_tag[i] = true;
+            from = tag[i].slot + 1;
+            found++;
+        }
+    }
+    tag_gen = g;
+    tag_bound = true;
+    if (g != 0 && want > 0)
+        fprintf(stderr, "[DLMS] %d of %d readings have a tag (table %u)\n", found, want, g);
+}
+
+static void fail_tag(int i, mdcu_reason_t why)
+{
+    last_ok[i] = false;
+    if (has_tag[i])
+        (void)mdcu_tag_fail(&tag[i], why);
+}
+
+/* The link is down: readings from `first` on have not been read this time. */
+static void fail_from(int first)
+{
+    for (int i = first; i < read_n; i++)
+        if (reads[i].enabled)
+            fail_tag(i, MDCU_R_NO_CONNECTION);
 }
 
 /* Mirror the meter id (ASCII) into the SYS pool as packed chars, 2/reg low byte
@@ -114,33 +183,71 @@ static void format_value(const gxb_value_t *v, char *buf, size_t n)
     }
 }
 
-/* Mirror one value into the pool with the pool's typed setters (native layout,
- * multi-word low word first). Returns 0, or -1 if not representable (string).
- * Out-of-range values wrap (two's complement), floats round. */
-static int store_value(const dlc_read_t *e, const gxb_value_t *v)
+/* Convert a value to the reading's type, low word first. Integers must fit
+ * exactly; floats are rounded for integer types. */
+static mdcu_reason_t to_words(const dlc_read_t *e, const gxb_value_t *v, uint16_t w[4])
 {
-    if (v->kind != GXB_V_UINT && v->kind != GXB_V_INT && v->kind != GXB_V_FLOAT)
-        return -1;
+    bool is_f = v->kind == GXB_V_FLOAT, is_u = v->kind == GXB_V_UINT;
+    if (!is_f && !is_u && v->kind != GXB_V_INT)
+        return MDCU_R_BAD_TYPE;
+    if (is_f && !isfinite(v->f))
+        return MDCU_R_OUT_OF_RANGE;
 
-    int64_t iv = (v->kind == GXB_V_UINT)  ? (int64_t)v->u
-               : (v->kind == GXB_V_INT)   ? v->i
-                                          : (int64_t)llround(v->f);
-    double  dv = (v->kind == GXB_V_FLOAT) ? v->f : (double)iv;
+    uint64_t bits;
+    if (e->dtype == DLC_DT_F32 || e->dtype == DLC_DT_F64) {
+        double d = is_f ? v->f : is_u ? (double)v->u : (double)v->i;
+        if (e->dtype == DLC_DT_F32) {
+            if (fabs(d) > FLT_MAX) return MDCU_R_OUT_OF_RANGE;
+            float f = (float)d;
+            uint32_t b32;
+            memcpy(&b32, &f, sizeof(b32));
+            bits = b32;
+        } else {
+            memcpy(&bits, &d, sizeof(bits));
+        }
+    } else {
+        /* Sign and magnitude, so that the whole of int64 and uint64 fits. */
+        bool neg = false;
+        uint64_t mag;
+        if (is_f) {
+            double r = round(v->f);
+            neg = r < 0;
+            if (fabs(r) >= 18446744073709551616.0) return MDCU_R_OUT_OF_RANGE;
+            mag = (uint64_t)fabs(r);
+        } else if (is_u) {
+            mag = v->u;
+        } else {
+            neg = v->i < 0;
+            mag = neg ? 0 - (uint64_t)v->i : (uint64_t)v->i;
+        }
+        int width = 16 * dlc_dtype_words(e->dtype);
+        bool sgn = e->dtype == DLC_DT_I16 || e->dtype == DLC_DT_I32 || e->dtype == DLC_DT_I64;
+        uint64_t max = sgn ? (1ULL << (width - 1)) - 1 + (neg ? 1 : 0)
+                           : (width == 64 ? UINT64_MAX : (1ULL << width) - 1);
+        if ((neg && !sgn && mag != 0) || mag > max)
+            return MDCU_R_OUT_OF_RANGE;
+        bits = neg ? 0 - mag : mag;
+    }
+    for (int i = 0; i < 4; i++)
+        w[i] = (uint16_t)(bits >> (16 * i));
+    return MDCU_R_NONE;
+}
 
+/* Store a value of reading i. Without any tag table (plc-firmware never ran since
+ * boot) the plain register is written. With one, a reading that has no tag is not
+ * stored: its address may belong to another tag now. */
+static void store_words(int i, const uint16_t w[4])
+{
+    uint32_t n = (uint32_t)dlc_dtype_words(reads[i].dtype);
     if (!mdcu_pool_is_open())
-        return 0;
-
-    uint32_t r = e->pool_address;
-    switch (e->dtype) {
-    case DLC_DT_U16: return mdcu_set_u16(r, (uint16_t)iv);
-    case DLC_DT_I16: return mdcu_set_i16(r, (int16_t)iv);
-    case DLC_DT_U32: return mdcu_set_u32(r, (uint32_t)iv);
-    case DLC_DT_I32: return mdcu_set_i32(r, (int32_t)iv);
-    case DLC_DT_U64: return mdcu_set_u64(r, (uint64_t)iv);
-    case DLC_DT_I64: return mdcu_set_i64(r, iv);
-    case DLC_DT_F32: return mdcu_set_f32(r, (float)dv);
-    case DLC_DT_F64: return mdcu_set_f64(r, dv);
-    default:         return -1;
+        return;
+    if (has_tag[i] && mdcu_tag_write(&tag[i], w, n) != 0 && errno == ESTALE) {
+        tag_bound = false;                   /* republished a moment ago */
+        bind_tags();
+        if (has_tag[i])
+            (void)mdcu_tag_write(&tag[i], w, n);
+    } else if (!has_tag[i] && tag_gen == 0) {
+        (void)mdcu_write_block(reads[i].pool_address, w, n);
     }
 }
 
@@ -188,6 +295,8 @@ void dlc_poll_all(void)
         return;
     }
 
+    bind_tags();
+
     uint64_t now = now_ms();
     if (now < next_poll_ms)
         return;
@@ -197,6 +306,7 @@ void dlc_poll_all(void)
             return;
         if (connect_meter() != 0) {
             data.error_count++;
+            fail_from(0);
             next_connect_ms = now_ms() + DLC_RECONNECT_MS;
             publish_status();
             return;
@@ -215,25 +325,29 @@ void dlc_poll_all(void)
         int rc = gxb_read(session, (int)e->obj_type, e->obis, e->attribute, &v);
         if (rc != 0) {
             data.error_count++;
-            last_ok[i] = false;
             fprintf(stderr, "[DLMS] read '%s' (%s) failed: %s\n",
                     e->name, e->obis, gxb_strerror(rc));
             /* A transport failure poisons the association; an application
              * error (e.g. access denied) only affects this entry. */
             if (rc & 0x20000000 /* DLMS_ERROR_TYPE_COMMUNICATION_ERROR */) {
+                fail_from(i);
                 disconnect();
                 next_connect_ms = now_ms() + DLC_RECONNECT_MS;
                 return;
             }
+            fail_tag(i, MDCU_R_REJECTED);
             continue;
         }
-        if (store_value(e, &v) != 0) {
+        uint16_t w[4];
+        mdcu_reason_t why = to_words(e, &v, w);
+        if (why != MDCU_R_NONE) {
             data.error_count++;
-            last_ok[i] = false;
-            fprintf(stderr, "[DLMS] read '%s' (%s): value is not numeric\n",
-                    e->name, e->obis);
+            fail_tag(i, why);
+            fprintf(stderr, "[DLMS] read '%s' (%s): %s\n", e->name, e->obis,
+                    why == MDCU_R_BAD_TYPE ? "value is not numeric" : "value does not fit its data type");
             continue;
         }
+        store_words(i, w);
         last_val[i] = (v.kind == GXB_V_FLOAT) ? v.f
                     : (v.kind == GXB_V_UINT)  ? (double)v.u : (double)v.i;
         last_ok[i] = true;
@@ -273,6 +387,8 @@ void dlc_set_config(const dlc_conn_t *c, const dlc_read_t *r, int n)
         memcpy(reads, r, (size_t)n * sizeof(reads[0]));
     memset(last_ok, 0, sizeof(last_ok));
     memset(logged, 0, sizeof(logged));
+    memset(has_tag, 0, sizeof(has_tag));
+    tag_bound = false;
     data.meter_id[0] = '\0';
     next_poll_ms = next_connect_ms = 0;
     publish_meter_id("");

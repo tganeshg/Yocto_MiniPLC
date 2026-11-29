@@ -69,15 +69,16 @@ typedef struct {
     double   scale, offset;                /* value = raw * scale + offset */
     uint32_t address;                      /* first pool register */
     uint32_t stale_ms;                     /* must be > 0 */
+    uint32_t origin;                       /* what it is read from, see mdcu_tag_origin() */
     uint16_t count;                        /* elements; more than 1 = array */
     uint16_t str_words;                    /* MDCU_TT_STR only: registers */
     uint8_t  type;                         /* mdcu_tag_type_t */
     uint8_t  access;                       /* mdcu_access_t */
-    uint8_t  _rsv[2];
+    uint8_t  _rsv[6];
 } mdcu_tag_desc_t;
 
 /* Handle from mdcu_tag_find()/mdcu_tag_at(). Once the table is republished with
- * this tag removed, or with another type, size or address, every call fails with
+ * this tag removed, or with another type, size, address or origin, every call fails with
  * ESTALE: look the tag up again. Changing only label, unit, scale, offset or
  * stale_ms keeps the handle valid. */
 typedef struct {
@@ -112,6 +113,13 @@ uint32_t mdcu_tag_count(void);
 int mdcu_tag_find(const char *id, mdcu_tag_ref_t *ref);
 int mdcu_tag_at(uint32_t index, mdcu_tag_ref_t *ref);
 int mdcu_tag_desc(const mdcu_tag_ref_t *ref, mdcu_tag_desc_t *out);
+/** For drivers: the first tag at index >= from with this source, origin, address
+ *  and type. 0, or -1 with ENOENT. Tags keep the order of the driver's settings. */
+int mdcu_tag_match(const char *source, uint32_t origin, uint32_t address,
+                   mdcu_tag_type_t type, uint32_t from, mdcu_tag_ref_t *ref);
+/** Hash of a text describing where a value comes from (device, object, ...).
+ *  The publisher and the driver must format it the same way. */
+uint32_t mdcu_tag_origin(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 
 /* ===== values ========================================================== */
 
@@ -137,7 +145,7 @@ int mdcu_quality_code(mdcu_quality_t q);
 
 /* ===== publisher (plc-firmware only) =================================== */
 
-/** Replace the whole table. Tags whose id, type, size and address are unchanged
+/** Replace the whole table. Tags whose id, type, size, address and origin are unchanged
  *  keep their status. Nothing is changed on error: -1 with E2BIG, EINVAL or
  *  EEXIST (repeated id), and *bad (may be NULL) set to the entry at fault. */
 int mdcu_tags_publish(const mdcu_tag_desc_t *tags, uint32_t n, uint32_t *bad);

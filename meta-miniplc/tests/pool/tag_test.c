@@ -239,6 +239,22 @@ static void republish(void)
     (void)PUB(t2, 2);
     CHECK(mdcu_tag_write(&rb, w, 2) == -1 && errno == ESTALE && mdcu_get_u32(6010) == 2, "address changed: late write refused");
     CHECK(rd("m.b", 0).quality == MDCU_Q_WAITING, "and the tag starts as waiting");
+    rb = ref("m.b");
+    t2[1].origin = mdcu_tag_origin("meter %d", 1);
+    (void)PUB(t2, 2);
+    CHECK(mdcu_tag_write(&rb, w, 2) == -1 && errno == ESTALE, "origin changed: late write refused");
+    CHECK(mdcu_tag_origin("meter %d", 1) == t2[1].origin && mdcu_tag_origin("meter %d", 2) != t2[1].origin, "origin is repeatable");
+    mdcu_tag_desc_t same[3] = { t2[1], t2[1], t2[1] };
+    snprintf(same[1].id, sizeof(same[1].id), "m.b2");
+    snprintf(same[2].id, sizeof(same[2].id), "m.b3"); same[2].type = MDCU_TT_I32;
+    (void)PUB(same, 3);
+    mdcu_tag_ref_t m1, m2;
+    CHECK(mdcu_tag_match("test", t2[1].origin, 6100, MDCU_TT_U32, 0, &m1) == 0 && m1.slot == 0 &&
+          mdcu_tag_match("test", t2[1].origin, 6100, MDCU_TT_U32, 1, &m2) == 0 && m2.slot == 1 &&
+          mdcu_tag_match("test", t2[1].origin, 6100, MDCU_TT_U32, 2, &m2) == -1 && errno == ENOENT, "match finds twins in order");
+    CHECK(mdcu_tag_match("dlms", t2[1].origin, 6100, MDCU_TT_U32, 0, &m2) == -1 &&
+          mdcu_tag_match("test", 5, 6100, MDCU_TT_U32, 0, &m2) == -1 &&
+          mdcu_tag_match("test", t2[1].origin, 6101, MDCU_TT_U32, 0, &m2) == -1, "match needs source, origin and address");
     mdcu_tag_ref_t zero = {0};
     CHECK(mdcu_tag_read(&zero, 0, &v) == -1 && errno == ESTALE, "empty handle refused");
 }

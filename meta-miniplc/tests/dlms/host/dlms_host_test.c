@@ -33,6 +33,11 @@ int dlc_config_load(const char *p, dlc_conn_t *c, dlc_read_t *r, int m, int *n)
     return 0;
 }
 
+int dlc_dtype_words(dlc_dtype_t dt)
+{
+    return dt <= DLC_DT_I16 ? 1 : (dt == DLC_DT_U32 || dt == DLC_DT_I32 || dt == DLC_DT_F32) ? 2 : 4;
+}
+
 #define POOL_BASE 6100
 
 static int fails;

@@ -18,6 +18,7 @@
 #include <netinet/in.h>
 #include <arpa/inet.h>
 #include <mdcu_pool.h>
+#include <mdcu_tag.h>
 #include <mdcu_regmap.h>
 
 #if LV_USE_STDLIB_MALLOC == LV_STDLIB_BUILTIN && LV_MEM_SIZE < (38ul * 1024ul)
@@ -976,6 +977,16 @@ static void tabview_event_cb(lv_event_t *e)
  *      DYNAMIC UPDATES
  *****************************/
 
+/* Store a system value through its tag, or in the plain register if there is no
+ * tag table (plc-firmware not running since boot). */
+static void sys_put(const char *id, uint32_t reg, uint32_t v, uint32_t words)
+{
+    uint16_t w[2] = { (uint16_t)v, (uint16_t)(v >> 16) };
+    mdcu_tag_ref_t r;
+    if (mdcu_tag_find(id, &r) != 0 || mdcu_tag_write(&r, w, words) != 0)
+        (void)mdcu_write_block(reg, w, words);
+}
+
 /* Mirror system metrics into the SYS range of the pool. Called every poll
  * cycle from menu_loop() regardless of which HMI tab is active, so REST/web
  * consumers always see a live clock, uptime and heartbeat --- in particular
@@ -988,16 +999,16 @@ static void sys_pool_update(void)
 
     float t = 0.0f;
     if (read_cpu_temperature_c(&t) == 0)
-        mdcu_set_i32(MDCU_SYS_CPU_TEMP_MILLIC, (int32_t)(t * 1000.0f));
+        sys_put("sys.cpu_temp", MDCU_SYS_CPU_TEMP_MILLIC, (uint32_t)(int32_t)(t * 1000.0f), 2);
 
     struct sysinfo si;
     if (sysinfo(&si) == 0)
-        mdcu_set_u32(MDCU_SYS_UPTIME_SEC, (uint32_t)si.uptime);
+        sys_put("sys.uptime", MDCU_SYS_UPTIME_SEC, (uint32_t)si.uptime, 2);
 
-    mdcu_set_u32(MDCU_SYS_EPOCH, (uint32_t)time(NULL));
+    sys_put("sys.epoch", MDCU_SYS_EPOCH, (uint32_t)time(NULL), 2);
     /* Heartbeat counter --- visible proof in xxd that the pool is live. */
-    mdcu_set_u16(MDCU_SYS_HEARTBEAT,
-                 (uint16_t)(mdcu_get_u16(MDCU_SYS_HEARTBEAT) + 1U));
+    sys_put("sys.heartbeat", MDCU_SYS_HEARTBEAT,
+            (uint16_t)(mdcu_get_u16(MDCU_SYS_HEARTBEAT) + 1U), 1);
 }
 
 /* Fill the PROTOCOL STATUS card: configured live protocols first (Modbus,

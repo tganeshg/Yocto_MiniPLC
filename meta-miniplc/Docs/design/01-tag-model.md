@@ -89,8 +89,8 @@ mid-write. So does any crash or forced kill.
   dead) while holding it. Writes and block reads then return an error.
 - Pool creation is serialised with a file lock. Today two processes starting
   together can both initialise it.
-- The segment name carries the layout number (`/mdcu_pool.v2`, and `.v3` with the
-  tag table), so an old binary can never map or wipe the new layout. The C functions keep their names and signatures.
+- The segment name carries the layout number (`/mdcu_pool.v2`, then `.v3` and
+  `.v4` with the tag table), so an old binary can never map or wipe the new layout. The C functions keep their names and signatures.
 
 ## 5. Tag model
 
@@ -108,6 +108,7 @@ mid-write. So does any crash or forced kill.
 | `access` | `r` | `rw` is reserved for a later phase |
 | `staleMs` | `10000` | Maximum age before the value is stale |
 | `source` | `dlms` | Which driver writes it: `dlms`, `modbus`, `sys` |
+| `origin` | | Hash of what it is read from (meter address + OBIS code). If that changes, the tag starts again as `waiting`, and a driver still on the old settings cannot write it |
 | `description` | | Optional; kept by `plc-firmware`, not in shared memory |
 
 Each tag has exactly **one writer**. The pool keeps the **raw** value. Scaling
@@ -162,7 +163,7 @@ it corrects itself. A meter's own clock is not used in this phase.
    optional edits                the descriptors)         │
                                                           │
  dlms-poller ───── value + quality + time ───────────────>│
- modbus-poller ─── value + quality + time ───────────────>│ /dev/shm/mdcu_pool.v3
+ modbus-poller ─── value + quality + time ───────────────>│ /dev/shm/mdcu_pool.v4
  miniplc-hmi ───── sys.* tags ───────────────────────────>│ (pool + tag table)
                                                           │
                   HMI, REST/web, later ladder and MQTT <──┘
@@ -172,7 +173,7 @@ it corrects itself. A meter's own clock is not used in this phase.
   `plc-firmware` and rebuilt at start and on every save. A generation number
   tells readers to reload. This refines decision A slightly: no process has to
   parse another driver's JSON.
-- **Status** per slot: fingerprint (id, type, size, address), quality, reason,
+- **Status** per slot: fingerprint (id, type, size, address, origin), quality, reason,
   last good time, error count.
 - Pool and tag table share one segment and one lock, so a value, its quality and
   its time are always read as **one consistent snapshot**.
@@ -220,6 +221,9 @@ later, follows the same contract:
 1. Own process, own init script, own `/etc/plc/<driver>.json`.
 2. Supervisor plus worker with restart backoff (as `dlms-poller` has).
 3. Writes only its own tags, with `mdcu_tag_write` or `mdcu_tag_fail` per reading.
+   Finds them with `mdcu_tag_match` (source, origin, address, type), again whenever
+   the generation changes. Once a tag table exists, a reading without a tag is not
+   stored: its address may belong to another tag.
 4. Publishes a liveness stamp and link status.
 5. One failing reading must not stop the others; only a transport error drops the link.
 6. Never links another driver's libraries.
@@ -263,7 +267,7 @@ Each step is tested and can be committed alone.
 | 1 | Pool lock fix (**done 2026-11-29**) | Stress and kill test on PC and Pi; all current tests still pass |
 | 2 | Tag table in `libmdcu-pool` (**done 2026-11-29**) | Host unit test: snapshot consistency, stale, refused late writes, rebuild |
 | 3 | Registry + REST in `plc-firmware` (**done 2026-11-29**) | REST test on the Pi |
-| 4 | `dlms-poller` writes tags | Existing DLMS tests + one failing reading, hang and kill give bad/stale |
+| 4 | `dlms-poller` writes tags, HMI writes `sys.*` (**done 2026-11-29**) | Existing DLMS tests + one failing reading, hang and kill give bad/stale |
 | 5 | `modbus-poller`, word order, removal from HMI | New Modbus test replacing the stale Phase 1 one; HMI stays responsive with a dead device |
 | 6 | Web Tags page, Status and HMI on tags | Checked live on the Pi with the simulators |
 
