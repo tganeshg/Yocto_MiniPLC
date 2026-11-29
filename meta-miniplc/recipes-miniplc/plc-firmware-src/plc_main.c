@@ -4,6 +4,7 @@
 #include "core/paths.h"
 #include "core/plc_engine.h"
 #include "core/register_map.h"
+#include "core/tag_registry.h"
 #include "ladder/ladder_vm.h"
 #include "plugin/plugin_manager.h"
 #include "project/project_store.h"
@@ -46,6 +47,8 @@ int main(void)
      * fails — the REST API still serves, /api/regs just reports unavailable. */
     if (mdcu_pool_open() != 0)
         perror("plc_firmware: mdcu_pool_open");
+    else
+        (void)tag_registry_rebuild();   /* before the drivers start (init order) */
 
     reg_map_init();
     plc_engine_init(&g_cfg);
@@ -75,8 +78,11 @@ int main(void)
         fputs("plc_firmware: REST API (civetweb) failed to start\n", stderr);
     }
 
-    while (!g_quit)
-        pause();
+    while (!g_quit) {
+        sleep(2);                       /* cut short by a signal */
+        if (mdcu_pool_is_open())
+            tag_registry_poll();        /* settings files changed by hand */
+    }
 
     pthread_join(g_scan_thread, NULL);
     plugin_manager_shutdown();

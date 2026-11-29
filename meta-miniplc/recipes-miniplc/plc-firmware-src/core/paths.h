@@ -19,6 +19,8 @@
  * See the DLMS master handlers in api/rest_api.c. File mode 0600 (it holds
  * the LOW-auth password; GET never returns it). */
 #define MINIPLC_DLMS_MASTER_CFG   "/etc/plc/dlms_master.json"
+/* User edits of tags (label, unit, scale, ...), see core/tag_registry.h. */
+#define MINIPLC_TAGS_CFG          "/etc/plc/tags.json"
 /* NTP (chrony) configuration owned by the firmware. REST writes ntp.json on
  * POST, then regenerates /etc/chrony.conf from it and restarts chronyd.
  *   { "enabled": bool, "servers": ["host", ...], "syncIntervalSec": int }

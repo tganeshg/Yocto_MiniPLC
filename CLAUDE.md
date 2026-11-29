@@ -131,6 +131,8 @@ python3 meta-miniplc/tests/dlms/run_phase3_api_test.py           # DLMS REST API
 python3 meta-miniplc/tests/dlms/run_fault_test.py                # kill/hang the poller + meter on the Pi, check status
 python3 meta-miniplc/tests/dlms/dlms_sim.py --live              # demo meter with moving values (needs gurux-dlms)
 python3 meta-miniplc/tests/settings/run_timezone_test.py        # time zone REST API on the Pi
+PI_IP=10.42.0.252 meta-miniplc/tests/pool/run_pool_test.sh        # register pool + tag table, on the PC and the Pi
+python3 meta-miniplc/tests/tags/run_tags_api_test.py             # tag registry and REST on the Pi
 ```
 
 The Modbus test spins a pymodbus TCP slave on the host (`modbus_sim.py`, seeds
@@ -195,6 +197,14 @@ recent (a crashed writer can't clear them); check it before trusting them.
 to another recipe's DEPENDS or include Gurux headers outside
 `dlms_gurux_bridge.c`; other processes must use the pool or the config file.
 
+### Tags
+
+Design and status: `meta-miniplc/Docs/design/01-tag-model.md`. The tag table
+(`mdcu_tag.h`, in the pool's shared memory) gives each reading a name, type, unit,
+quality and age. `plc-firmware` (`core/tag_registry.c`) is the only publisher; each
+tag has one writer, its driver. When the shared-memory layout changes, bump
+`MDCU_VERSION` and the number in `MDCU_SHM_NAME`, and restart every user of the pool.
+
 ### Naming-clash bridge pattern
 
 Third-party C libraries whose public symbols would clash with this
@@ -214,7 +224,7 @@ devices, never the other way around). Priority order: Modbus TCP first
 ### Config persistence
 
 Protocol and device config lives in `/etc/plc/` (`modbus_master.json`,
-`dlms_master.json` mode 0600, `ntp.json`). `plc-firmware` validates and writes
+`dlms_master.json` mode 0600, `ntp.json`, `tags.json`). `plc-firmware` validates and writes
 it via REST, then restarts the consumer: the HMI for Modbus, `dlms-poller` for
 DLMS, chronyd for NTP (`/etc/chrony.conf` is generated from `ntp.json`). The
 time zone is `/etc/localtime` + `/etc/timezone`. The HMI theme is still in

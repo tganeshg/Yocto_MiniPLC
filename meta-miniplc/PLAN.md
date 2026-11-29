@@ -88,9 +88,15 @@ PC and the Pi; on the Pi with the new library: DLMS 7/7, faults 18/18, DLMS REST
 39/39, time zone 24/24. Not yet in a flashed image (library swapped on the Pi).
 
 **Step 2 done (2026-11-29): tag table**, `libmdcu-pool` r4 (`mdcu_tag.h`,
-`mdcu_tag.c`, segment `mdcu_pool.v3`). Nothing uses it yet: next is the registry
-and REST in `plc-firmware`. `tests/pool/tag_test.c` passes on the PC and the Pi,
+`mdcu_tag.c`, segment `mdcu_pool.v3`). It was not used by anything at that point. `tests/pool/tag_test.c` passes on the PC and the Pi,
 and the Pi regression tests above were rerun with the same result.
+
+**Step 3 done (2026-11-29): tag registry and REST**, `plc-firmware` r7. Tags are
+built from the DLMS and Modbus settings plus four `sys.*` tags and served at
+`/api/tags` and `/api/tags/values`; edits are kept in `/etc/plc/tags.json`. A save
+now refuses repeated reading names, multiplier 0, and pool addresses used by the
+other protocol. No driver writes tags yet, so they show `waiting` (next: step 4,
+`dlms-poller`). `tests/tags/` passes on the Pi; 100 tags are served in 34-66 ms.
 
 ---
 

@@ -118,8 +118,10 @@ is applied when reading, so no precision is lost.
 - DLMS and Modbus connections get an optional **device name**, default `meter1`
   and `modbus1`.
 - The name part is the reading's name in lower case, with anything other than
-  `a-z 0-9` turned into `_`. `Voltage L1` becomes `meter1.voltage_l1`.
-- An unnamed reading uses its address: `meter1.1_0_1_8_0_255`, `modbus1.holding_100`.
+  `a-z 0-9` turned into `_` (runs become one, none at the ends).
+  `Voltage L1 (V)` becomes `meter1.voltage_l1_v`.
+- An unnamed reading uses its address: `meter1.1_0_1_8_0_255` (`_a5` added for attribute 5), `modbus1.holding_100`,
+  `modbus1.u9_holding_100` for unit 9, `modbus1.holding_5_b3` for bit 3.
 - Renaming a reading renames its tag. Reordering readings does not.
 
 ### 5.3 Quality
@@ -177,6 +179,9 @@ it corrects itself. A meter's own clock is not used in this phase.
 - The fingerprint is checked on every read and write. If the table was rebuilt in between,
   the write is refused and the driver looks its slots up again, so a late write
   can never land on another tag.
+- Settings files changed by hand are picked up within about 2 seconds. A damaged
+  file costs only its own tags.
+- The DLMS and Modbus settings are now also saved by temporary file and rename.
 - A rebuild keeps the status of unchanged tags.
 - If `plc-firmware` is down, drivers keep polling and existing tags keep working.
 - `/etc/plc/tags.json` stores only user edits (label, unit, scale, offset,
@@ -227,7 +232,8 @@ Replacing Gurux with your own client then changes one process and nothing else.
 |---|---|
 | `GET /api/tags` | All descriptors + generation |
 | `GET /api/tags/values?prefix=meter1.` | id, raw, value, quality, reason, time |
-| `POST /api/config/tags` | Save user edits |
+| `GET /api/config/tags` | User edits |
+| `POST /api/config/tags` | Merge user edits; `null` resets a field or a tag |
 
 64-bit raw values are sent as text, because JavaScript loses digits above 2^53.
 `/api/regs` and `/api/regmap` stay for diagnostics.
@@ -256,7 +262,7 @@ Each step is tested and can be committed alone.
 |---|---|---|
 | 1 | Pool lock fix (**done 2026-11-29**) | Stress and kill test on PC and Pi; all current tests still pass |
 | 2 | Tag table in `libmdcu-pool` (**done 2026-11-29**) | Host unit test: snapshot consistency, stale, refused late writes, rebuild |
-| 3 | Registry + REST in `plc-firmware` | REST test on the Pi |
+| 3 | Registry + REST in `plc-firmware` (**done 2026-11-29**) | REST test on the Pi |
 | 4 | `dlms-poller` writes tags | Existing DLMS tests + one failing reading, hang and kill give bad/stale |
 | 5 | `modbus-poller`, word order, removal from HMI | New Modbus test replacing the stale Phase 1 one; HMI stays responsive with a dead device |
 | 6 | Web Tags page, Status and HMI on tags | Checked live on the Pi with the simulators |

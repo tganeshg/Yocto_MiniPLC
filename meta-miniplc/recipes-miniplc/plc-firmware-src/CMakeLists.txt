@@ -19,10 +19,12 @@ endif()
 add_executable(plc_firmware
     plc_main.c
     api/rest_api.c
+    api/rest_tags.c
     config/device_config.c
     core/register_map.c
     core/plc_engine.c
     core/ntp_watch.c
+    core/tag_registry.c
     ladder/ladder_vm.c
     io/gpio_gpiod.c
     project/project_store.c

@@ -4,11 +4,14 @@
 #endif
 
 #include "rest_api.h"
+#include "rest_tags.h"
+#include "rest_util.h"
 
 #include "config/device_config.h"
 #include "../core/paths.h"
 #include "../core/plc_engine.h"
 #include "../core/register_map.h"
+#include "../core/tag_registry.h"
 #include "../io/gpio_gpiod.h"
 #include "../ladder/ladder_vm.h"
 #include "../project/project_store.h"
@@ -16,6 +19,7 @@
 #include <civetweb.h>
 #include <mdcu_pool.h>
 #include <mdcu_regmap.h>
+#include <mdcu_tag.h>
 
 #include <dirent.h>
 #include <errno.h>
@@ -95,6 +99,46 @@ static void reply_json_error(struct mg_connection *conn, int http_code, const ch
     struct json_object *o = json_object_new_object();
     json_object_object_add(o, "error", json_object_new_string(msg));
     reply_json_obj(conn, http_code, o);
+}
+
+/* Shared with the other REST files, see rest_util.h. */
+int rest_options(struct mg_connection *conn) { return handle_options(conn); }
+void rest_reply_json(struct mg_connection *conn, int code, struct json_object *obj)
+{
+    reply_json_obj(conn, code, obj);
+}
+void rest_reply_error(struct mg_connection *conn, int code, const char *msg)
+{
+    reply_json_error(conn, code, msg);
+}
+void rest_reply_empty(struct mg_connection *conn, int code) { send_empty(conn, code); }
+
+struct json_object *rest_read_json(struct mg_connection *conn, long long max)
+{
+    long long cl = mg_get_request_info(conn)->content_length, got = 0;
+    if (cl <= 0 || cl > max) {
+        reply_json_error(conn, 400, "bad content length");
+        return NULL;
+    }
+    char *buf = (char *)malloc((size_t)cl + 1);
+    if (!buf) {
+        reply_json_error(conn, 400, "request too large");
+        return NULL;
+    }
+    while (got < cl) {
+        int n = mg_read(conn, buf + got, (size_t)(cl - got));
+        if (n <= 0) break;
+        got += n;
+    }
+    buf[got] = 0;
+    struct json_object *root = json_tokener_parse(buf);
+    free(buf);
+    if (!root || !json_object_is_type(root, json_type_object)) {
+        if (root) json_object_put(root);
+        reply_json_error(conn, 400, "invalid json");
+        return NULL;
+    }
+    return root;
 }
 
 /* Restart the HMI so it reloads its on-disk config (Modbus master, etc.).
@@ -737,6 +781,7 @@ static int handle_modbus_master_get(struct mg_connection *conn, void *cbdata)
         if (root) json_object_put(root);
         root = mbm_default_doc();
     }
+    tag_registry_keep_device(root, NULL, TAG_MODBUS_DEVICE);
     reply_json_obj(conn, 200, root);
     return 200;
 }
@@ -808,18 +853,22 @@ static int handle_modbus_master_post(struct mg_connection *conn, void *cbdata)
         }
     }
 
+    char terr[200];
+    tag_registry_keep_device(root, MINIPLC_MODBUS_MASTER_CFG, TAG_MODBUS_DEVICE);
+    if (tag_registry_check_modbus(root, terr, sizeof(terr)) != 0) {
+        json_object_put(root);
+        reply_json_error(conn, 400, terr);
+        return 400;
+    }
+
     /* Persist the normalized document. */
-    (void)mkdir("/etc/plc", 0755);
-    FILE *f = fopen(MINIPLC_MODBUS_MASTER_CFG, "w");
-    if (!f) {
+    if (tag_write_file(MINIPLC_MODBUS_MASTER_CFG,
+                       json_object_to_json_string_ext(root, JSON_C_TO_STRING_PRETTY), 0644) != 0) {
         json_object_put(root);
         reply_json_error(conn, 500, "cannot write config");
         return 500;
     }
-    const char *js = json_object_to_json_string_ext(root, JSON_C_TO_STRING_PRETTY);
-    fputs(js, f);
-    fputc('\n', f);
-    fclose(f);
+    (void)tag_registry_rebuild();
     json_object_put(root);
 
     /* Apply: restart the HMI so mb_load_config() picks up the new file. */
@@ -966,6 +1015,7 @@ static int handle_dlms_master_get(struct mg_connection *conn)
 {
     struct json_object *root = dlm_load_doc();
     if (!root) root = dlm_default_doc();
+    tag_registry_keep_device(root, NULL, TAG_DLMS_DEVICE);
 
     /* Never leak the password; tell the UI whether one is stored. */
     struct json_object *c = NULL;
@@ -1099,6 +1149,9 @@ static int handle_dlms_master_post(struct mg_connection *conn)
     size_t nreads = json_object_array_length(reads);
     if (nreads > DLM_MAX_READS) DLM_FAIL("too many read entries (max 32)");
 
+    char terr[200];
+    tag_registry_keep_device(root, MINIPLC_DLMS_MASTER_CFG, TAG_DLMS_DEVICE);
+
     struct json_object *out_reads = json_object_new_array();
     for (size_t i = 0; i < nreads; i++) {
         const char *err = "invalid read entry";
@@ -1110,9 +1163,17 @@ static int handle_dlms_master_post(struct mg_connection *conn)
         json_object_array_add(out_reads, r);
     }
 
+    if (tag_registry_check_dlms(root, terr, sizeof(terr)) != 0) {
+        json_object_put(out_reads);
+        DLM_FAIL(terr);
+    }
+    const char *device = TAG_DLMS_DEVICE;
+    (void)mbm_str_field(c, "deviceName", &device);
+
     /* ---- persist the normalised document (mode 0600: holds the password) ---- */
     struct json_object *doc = json_object_new_object();
     struct json_object *oc = json_object_new_object();
+    json_object_object_add(oc, "deviceName",     json_object_new_string(device));
     json_object_object_add(oc, "enabled",        json_object_new_boolean(enabled));
     json_object_object_add(oc, "ip",             json_object_new_string(ip));
     json_object_object_add(oc, "port",           json_object_new_int(port));
@@ -1127,19 +1188,13 @@ static int handle_dlms_master_post(struct mg_connection *conn)
 #undef DLM_FAIL
     json_object_put(root);   /* ip/auth/pw pointed into root: all copied by now */
 
-    (void)mkdir("/etc/plc", 0755);
-    int fd = open(MINIPLC_DLMS_MASTER_CFG, O_WRONLY | O_CREAT | O_TRUNC, 0600);
-    FILE *f = fd >= 0 ? fdopen(fd, "w") : NULL;
-    if (!f) {
-        if (fd >= 0) close(fd);
+    if (tag_write_file(MINIPLC_DLMS_MASTER_CFG,
+                       json_object_to_json_string_ext(doc, JSON_C_TO_STRING_PRETTY), 0600) != 0) {
         json_object_put(doc);
         reply_json_error(conn, 500, "cannot write config");
         return 500;
     }
-    (void)fchmod(fd, 0600);
-    fputs(json_object_to_json_string_ext(doc, JSON_C_TO_STRING_PRETTY), f);
-    fputc('\n', f);
-    fclose(f);
+    (void)tag_registry_rebuild();
     json_object_put(doc);
 
     /* Apply: restart the dlms-poller process so it reloads the new config.
@@ -2063,26 +2118,6 @@ static int handle_regs(struct mg_connection *conn, void *cbdata)
     return 200;
 }
 
-/* ---- tag / metadata model v1 --------------------------------------------
- * Stable contract the web + HMI layers bind to so any new protocol's data can
- * be rendered generically. Grows as protocol pollers populate their ranges. */
-typedef struct {
-    uint32_t    reg;
-    const char *name;
-    const char *type;   /* bit,u8,i8,u16,i16,u32,i32,f32,u64,i64,f64 */
-    double      scale;  /* engineering value = raw * scale */
-    const char *unit;
-    const char *access; /* "r" | "rw" */
-    const char *desc;
-} mdcu_tag_desc_t;
-
-static const mdcu_tag_desc_t k_tags[] = {
-    { MDCU_SYS_CPU_TEMP_MILLIC, "sys.cpu_temp",  "i32", 0.001, "degC", "r", "CPU temperature" },
-    { MDCU_SYS_UPTIME_SEC,      "sys.uptime",    "u32", 1.0,   "s",    "r", "System uptime" },
-    { MDCU_SYS_EPOCH,           "sys.epoch",     "u32", 1.0,   "s",    "r", "Wall-clock epoch (UTC)" },
-    { MDCU_SYS_HEARTBEAT,       "sys.heartbeat", "u16", 1.0,   "",     "r", "Heartbeat counter" },
-};
-
 typedef struct {
     const char *name;
     uint32_t    base;
@@ -2097,7 +2132,8 @@ static const mdcu_range_desc_t k_ranges[] = {
 };
 
 /* GET /api/regmap
- * Static metadata describing the pool: range layout + known tags. */
+ * Static metadata describing the pool: range layout + system tags
+ * (all tags: GET /api/tags). */
 static int handle_regmap(struct mg_connection *conn, void *cbdata)
 {
     (void)cbdata;
@@ -2120,15 +2156,16 @@ static int handle_regmap(struct mg_connection *conn, void *cbdata)
     json_object_object_add(o, "ranges", ranges);
 
     struct json_object *tags = json_object_new_array();
-    for (size_t i = 0; i < sizeof(k_tags) / sizeof(k_tags[0]); i++) {
+    for (size_t i = 0; i < tag_registry_sys_count; i++) {
+        const tag_sys_t *y = &tag_registry_sys[i];
         struct json_object *t = json_object_new_object();
-        json_object_object_add(t, "reg", json_object_new_int((int)k_tags[i].reg));
-        json_object_object_add(t, "name", json_object_new_string(k_tags[i].name));
-        json_object_object_add(t, "type", json_object_new_string(k_tags[i].type));
-        json_object_object_add(t, "scale", json_object_new_double(k_tags[i].scale));
-        json_object_object_add(t, "unit", json_object_new_string(k_tags[i].unit));
-        json_object_object_add(t, "access", json_object_new_string(k_tags[i].access));
-        json_object_object_add(t, "desc", json_object_new_string(k_tags[i].desc));
+        json_object_object_add(t, "reg", json_object_new_int((int)y->reg));
+        json_object_object_add(t, "name", json_object_new_string(y->id));
+        json_object_object_add(t, "type", json_object_new_string(mdcu_tag_type_name((mdcu_tag_type_t)y->type)));
+        json_object_object_add(t, "scale", json_object_new_double(y->scale));
+        json_object_object_add(t, "unit", json_object_new_string(y->unit));
+        json_object_object_add(t, "access", json_object_new_string("r"));
+        json_object_object_add(t, "desc", json_object_new_string(y->description));
         json_object_array_add(tags, t);
     }
     json_object_object_add(o, "tags", tags);
@@ -2161,6 +2198,7 @@ struct mg_context *rest_api_start(DeviceConfig *cfg)
     mg_set_request_handler(ctx, "/api/registers", handle_registers, NULL);
     mg_set_request_handler(ctx, "/api/regs", handle_regs, NULL);
     mg_set_request_handler(ctx, "/api/regmap", handle_regmap, NULL);
+    rest_tags_register(ctx);
     mg_set_request_handler(ctx, "/api/io", handle_io_get, NULL);
     mg_set_request_handler(ctx, "/api/io/do", handle_io_do_post, NULL);
     mg_set_request_handler(ctx, "/api/project/upload", handle_project_upload, NULL);
