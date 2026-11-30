@@ -2,6 +2,7 @@ import { Fragment, useEffect, useRef, useState } from "react";
 import { useSystemStatus } from "../hooks/useSystemStatus.js";
 import { usePoll } from "../hooks/usePoll.js";
 import { getMasterConfig, getMasterStatus } from "../api/modbus.js";
+import { getStatus as getPlcStatus } from "../api/plc.js";
 import { getDlmsConfig, getDlmsStatus } from "../api/dlms.js";
 import { isModbusConfigured, isDlmsConfigured } from "../domain/protocols.js";
 import { getTimezone, fmtInZone, zoneOffsetLabel } from "../api/timezone.js";
@@ -24,12 +25,11 @@ const DEVICE = { model: "FXD-iX-R1", firmware: "v0.4.1", ui: "v0.1.0", serial: "
 const LOAD_PCT = 37; // CPU load %  (placeholder)
 const MEM_PCT = 61; // memory %    (placeholder)
 
-// Modbus and DLMS tiles are LIVE (see useProtocolTiles below). These remain
-// placeholders until MQTT / OPC UA / the PLC runtime have a status feed.
+// Modbus, DLMS and PLC tiles are LIVE (see useProtocolTiles below). These remain
+// placeholders until MQTT / OPC UA have a status feed.
 const PLACEHOLDER_PROTOCOLS = [
   { name: "MQTT", state: "ok", detail: "Connected" },
   { name: "OPC UA", state: "warn", detail: "Idle" },
-  { name: "PLC Runtime", state: "ok", detail: "Scan 5 ms" },
 ];
 
 const UPLINKS = [
@@ -80,6 +80,15 @@ function masterTile(name, cfg, status, noun) {
   return { name, state: "off", detail: `Disabled \u00B7 ${what}` };
 }
 
+function plcTile(s) {
+  const name = "PLC";
+  if (!s) return { name, state: "off", detail: "No answer" };
+  if (!s.runtime) return { name, state: "warn", detail: "Not running" };
+  if (s.state === "run") return { name, state: "ok", detail: `Run · cycle ${s.cycleUs / 1000} ms` };
+  if (s.state === "fault") return { name, state: "err", detail: "Fault" };
+  return { name, state: "off", detail: "Stopped" };
+}
+
 function useProtocolTiles() {
   const [mb, setMb] = useState(null);
   const [dl, setDl] = useState(null);
@@ -93,9 +102,11 @@ function useProtocolTiles() {
   const dlOn = isDlmsConfigured(dl);
   const mbSt = usePoll(() => (mbOn ? getMasterStatus() : Promise.resolve(null)), 2000, [mbOn]);
   const dlSt = usePoll(() => (dlOn ? getDlmsStatus() : Promise.resolve(null)), 2000, [dlOn]);
+  const plc = usePoll(getPlcStatus, 2000);
   const tiles = [];
   if (mbOn) tiles.push(masterTile(mb.connection.transport === "rtu" ? "Modbus RTU" : "Modbus TCP", mb, mbSt.data?.status, "read"));
   if (dlOn) tiles.push(masterTile("DLMS / COSEM", dl, dlSt.data?.status, "reading"));
+  tiles.push(plcTile(plc.error ? null : plc.data));
   return tiles;
 }
 
