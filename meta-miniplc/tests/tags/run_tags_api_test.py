@@ -161,8 +161,10 @@ def main():
 
 def run():
     print("\n-- nothing configured")
-    check("only system tags, within seconds of removing the files",
-          wait_for(lambda: set(tags()) == {"sys.cpu_temp", "sys.uptime", "sys.epoch", "sys.heartbeat"}))
+    check("no protocol tags, within seconds of removing the files",
+          wait_for(lambda: {k for k in tags() if not k.startswith(("plc.", "io."))} ==
+                   {"sys.cpu_temp", "sys.uptime", "sys.epoch", "sys.heartbeat"}))
+    check("digital I/O and PLC status are tags", {"io.di1", "io.do4", "plc.state", "plc.missed"} <= set(tags()))
     check("GET /api/tags/nope is 404", http("GET", "/tags/nope")[0] == 404)
     check("POST /api/tags is 405", http("POST", "/tags", {})[0] == 405)
     check("DLMS default device name", http("GET", "/config/dlms/master")[1]["connection"]["deviceName"] == "meter1")
@@ -185,7 +187,7 @@ def run():
     check("stale limit is 3 polls", e.get("staleMs") == 15000)
     check("generation changed", http("GET", "/tags")[1]["generation"] != g)
     check("file mode still 0600, nothing left over",
-          ssh("stat -c %a /etc/plc/dlms_master.json; ls /etc/plc").split() == ["600", "dlms_master.json"])
+          ssh("stat -c %a /etc/plc/dlms_master.json; ls /etc/plc | grep -v '^plc$'").split() == ["600", "dlms_master.json"])
 
     print("\n-- tags from Modbus settings")
     st, d = http("POST", "/config/modbus/master", MODBUS)
