@@ -1,17 +1,12 @@
 #include "api/rest_api.h"
+#include "api/rest_plc.h"
 #include "config/device_config.h"
 #include "core/ntp_watch.h"
 #include "core/paths.h"
-#include "core/plc_engine.h"
-#include "core/register_map.h"
 #include "core/tag_registry.h"
-#include "ladder/ladder_vm.h"
-#include "plugin/plugin_manager.h"
-#include "project/project_store.h"
 
 #include <mdcu_pool.h>
 
-#include <pthread.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -19,7 +14,6 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-static pthread_t g_scan_thread;
 static struct mg_context *g_http;
 static volatile sig_atomic_t g_quit;
 
@@ -31,7 +25,6 @@ static void on_signal(int signo)
     g_quit = 1;
     rest_api_stop(g_http);
     g_http = NULL;
-    plc_engine_request_stop();
 }
 
 int main(void)
@@ -50,25 +43,9 @@ int main(void)
     else
         (void)tag_registry_rebuild();   /* before the drivers start (init order) */
 
-    reg_map_init();
-    plc_engine_init(&g_cfg);
-    plc_engine_set_scan_ms(g_cfg.scan_ms);
-
-    plugin_manager_init();
-
-    if (project_store_load_persisted_program() == 0 && ladder_vm_program_loaded())
-        plc_engine_logic_start();
-    else
-        plc_engine_logic_stop();
-
     struct sigaction sa = {.sa_handler = on_signal};
     sigaction(SIGINT, &sa, NULL);
     sigaction(SIGTERM, &sa, NULL);
-
-    if (pthread_create(&g_scan_thread, NULL, plc_engine_scan_thread_main, NULL) != 0) {
-        perror("pthread_create");
-        return EXIT_FAILURE;
-    }
 
     if (ntp_watch_start() != 0)
         fputs("plc_firmware: NTP watch failed to start\n", stderr);
@@ -84,7 +61,6 @@ int main(void)
             tag_registry_poll();        /* settings files changed by hand */
     }
 
-    pthread_join(g_scan_thread, NULL);
-    plugin_manager_shutdown();
+    rest_plc_stop();
     return EXIT_SUCCESS;
 }

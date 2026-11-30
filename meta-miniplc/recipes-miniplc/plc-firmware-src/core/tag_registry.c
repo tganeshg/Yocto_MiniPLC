@@ -35,6 +35,24 @@ const tag_sys_t tag_registry_sys[] = {
     { MDCU_SYS_EPOCH,           "sys.epoch",     "Clock",           MDCU_TT_U32, 1.0,   "s",    "Seconds since 1970 (UTC)" },
     { MDCU_SYS_HEARTBEAT,       "sys.heartbeat", "Heartbeat",       MDCU_TT_U16, 1.0,   "",     "Counts up while the HMI runs" },
 };
+/* Not listed by /api/regmap: written by plc-runtime. */
+static const tag_sys_t k_plc[] = {
+    { MDCU_IO_DI + 0, "io.di1", "Digital input 1",  MDCU_TT_BOOL, 1.0, "", "" },
+    { MDCU_IO_DI + 1, "io.di2", "Digital input 2",  MDCU_TT_BOOL, 1.0, "", "" },
+    { MDCU_IO_DI + 2, "io.di3", "Digital input 3",  MDCU_TT_BOOL, 1.0, "", "" },
+    { MDCU_IO_DI + 3, "io.di4", "Digital input 4",  MDCU_TT_BOOL, 1.0, "", "" },
+    { MDCU_IO_DO + 0, "io.do1", "Digital output 1", MDCU_TT_BOOL, 1.0, "", "As driven by the PLC" },
+    { MDCU_IO_DO + 1, "io.do2", "Digital output 2", MDCU_TT_BOOL, 1.0, "", "As driven by the PLC" },
+    { MDCU_IO_DO + 2, "io.do3", "Digital output 3", MDCU_TT_BOOL, 1.0, "", "As driven by the PLC" },
+    { MDCU_IO_DO + 3, "io.do4", "Digital output 4", MDCU_TT_BOOL, 1.0, "", "As driven by the PLC" },
+    { MDCU_SYS_PLC_STATE,       "plc.state",       "PLC state",        MDCU_TT_U16,  1.0, "",   "0 stop, 1 run, 2 fault" },
+    { MDCU_SYS_PLC_RUNNING,     "plc.running",     "PLC running",      MDCU_TT_BOOL, 1.0, "",   "" },
+    { MDCU_SYS_PLC_SCAN_US,     "plc.scan_us",     "Scan time",        MDCU_TT_U32,  1.0, "\u00b5s", "" },
+    { MDCU_SYS_PLC_SCAN_MAX_US, "plc.scan_max_us", "Longest scan",     MDCU_TT_U32,  1.0, "\u00b5s", "" },
+    { MDCU_SYS_PLC_LATE_MAX_US, "plc.late_max_us", "Latest scan start", MDCU_TT_U32, 1.0, "\u00b5s", "How late a scan ever started" },
+    { MDCU_SYS_PLC_MISSED,      "plc.missed",      "Missed cycles",    MDCU_TT_U32,  1.0, "",   "" },
+    { MDCU_SYS_PLC_MATH_ERRORS, "plc.math_errors", "Calculation errors", MDCU_TT_U32, 1.0, "",  "Division by zero and similar" },
+};
 const size_t tag_registry_sys_count = sizeof(tag_registry_sys) / sizeof(tag_registry_sys[0]);
 
 typedef struct {
@@ -48,10 +66,10 @@ static pthread_mutex_t s_lock = PTHREAD_MUTEX_INITIALIZER;
 static rtag_t          s_tag[MDCU_TAG_MAX];       /* as published */
 static uint32_t        s_n;
 static rtag_t          s_work[MDCU_TAG_MAX];
-static struct stat     s_seen[3];
+static struct stat     s_seen[4];
 
-static const char *const k_file[3] = {
-    MINIPLC_DLMS_MASTER_CFG, MINIPLC_MODBUS_MASTER_CFG, MINIPLC_TAGS_CFG
+static const char *const k_file[4] = {
+    MINIPLC_DLMS_MASTER_CFG, MINIPLC_MODBUS_MASTER_CFG, MINIPLC_TAGS_CFG, MINIPLC_PLC_APPLIED
 };
 
 /* ===== small helpers =================================================== */
@@ -59,17 +77,22 @@ static const char *const k_file[3] = {
 static struct json_object *load_json(const char *path)
 {
     struct json_object *root = NULL;
+    struct json_tokener *tok;
     FILE *f = fopen(path, "r");
     if (!f) return NULL;
     fseek(f, 0, SEEK_END);
     long sz = ftell(f);
-    if (sz > 0 && sz <= 512 * 1024) {
+    if (sz > 0 && sz <= 4 * 1024 * 1024) {
         fseek(f, 0, SEEK_SET);
         char *buf = malloc((size_t)sz + 1);
         if (buf) {
             size_t rd = fread(buf, 1, (size_t)sz, f);
             buf[rd] = 0;
-            root = json_tokener_parse(buf);
+            tok = json_tokener_new_ex(64);        /* PLC projects nest deeply */
+            if (tok) {
+                root = json_tokener_parse_ex(tok, buf, (int)rd + 1);
+                json_tokener_free(tok);
+            }
             free(buf);
         }
     }
@@ -176,7 +199,7 @@ static bool text_ok(const char *s, size_t max)
 static bool device_ok(const char *s)
 {
     size_t n = strlen(s);
-    if (n == 0 || n >= TAG_DEVICE_LEN || !strcmp(s, "sys") || !(s[0] >= 'a' && s[0] <= 'z'))
+    if (n == 0 || n >= TAG_DEVICE_LEN || !strcmp(s, "sys") || !strcmp(s, "plc") || !strcmp(s, "io") || !(s[0] >= 'a' && s[0] <= 'z'))
         return false;
     for (; *s; s++)
         if (!((*s >= 'a' && *s <= 'z') || (*s >= '0' && *s <= '9') || *s == '_')) return false;
@@ -318,6 +341,35 @@ static uint32_t from_modbus(struct json_object *doc, rtag_t *out, uint32_t max)
     return n;
 }
 
+/* The applied PLC project's own tags (compiler report, "plcTags"). */
+static uint32_t from_plc(struct json_object *applied, rtag_t *out, uint32_t max)
+{
+    static const struct { const char *n; int t; } k[] = {
+        { "bool", MDCU_TT_BOOL }, { "i16", MDCU_TT_I16 }, { "u16", MDCU_TT_U16 }, { "i32", MDCU_TT_I32 },
+        { "u32", MDCU_TT_U32 }, { "i64", MDCU_TT_I64 }, { "f32", MDCU_TT_F32 }, { "f64", MDCU_TT_F64 },
+    };
+    struct json_object *arr = get_obj(get_obj(applied, "report", json_type_object), "plcTags", json_type_array);
+    size_t cnt = arr ? json_object_array_length(arr) : 0;
+    uint32_t n = 0;
+    for (size_t i = 0; i < cnt && n < max; i++) {
+        struct json_object *e = json_object_array_get_idx(arr, i);
+        const char *id = get_str(e, "id", "");
+        int type = -1, addr = get_int(e, "address", 0);
+        for (size_t t = 0; t < sizeof(k) / sizeof(k[0]); t++)
+            if (!strcmp(get_str(e, "type", ""), k[t].n)) type = k[t].t;
+        if (strncmp(id, "plc.", 4) != 0 || type < 0 || addr < (int)MDCU_PLC_TAG_BASE) continue;
+        rtag_t *t = &out[n++];
+        tag_init(t, "plc", id + 4, "plc", 0);
+        copy_text(t->d.label, sizeof(t->d.label), get_str(e, "label", id));
+        copy_text(t->d.unit, sizeof(t->d.unit), get_str(e, "unit", ""));
+        copy_text(t->desc, sizeof(t->desc), get_str(e, "description", ""));
+        t->d.type    = (uint8_t)type;
+        t->d.address = (uint32_t)addr;
+        t->d.origin  = mdcu_tag_origin("plc %s", id);
+    }
+    return n;
+}
+
 /* ===== user edits ====================================================== */
 
 static const char *const k_edit[] = { "label", "unit", "description", "scale", "offset", "staleMs" };
@@ -381,7 +433,7 @@ static struct json_object *edits_load(void)
 static int rebuild_locked(void)
 {
     uint32_t n = 0;
-    for (int i = 0; i < 3; i++)
+    for (int i = 0; i < 4; i++)
         if (stat(k_file[i], &s_seen[i]) != 0) memset(&s_seen[i], 0, sizeof(s_seen[i]));
 
     for (size_t i = 0; i < tag_registry_sys_count; i++) {
@@ -395,7 +447,25 @@ static int rebuild_locked(void)
         t->d.address = y->reg;
         t->d.scale = y->scale;
     }
+    for (size_t i = 0; i < sizeof(k_plc) / sizeof(k_plc[0]); i++) {
+        const tag_sys_t *y = &k_plc[i];
+        const char *dot = strchr(y->id, '.');
+        char dev[8];
+        rtag_t *t = &s_work[n++];
+        snprintf(dev, sizeof(dev), "%.*s", (int)(dot - y->id), y->id);
+        tag_init(t, dev, dot + 1, dev, 0);
+        copy_text(t->d.label, sizeof(t->d.label), y->label);
+        copy_text(t->d.unit, sizeof(t->d.unit), y->unit);
+        copy_text(t->desc, sizeof(t->desc), y->description);
+        t->d.type = (uint8_t)y->type;
+        t->d.address = y->reg;
+        t->d.stale_ms = 5000;
+    }
     struct json_object *doc;
+    if ((doc = load_json(MINIPLC_PLC_APPLIED)) != NULL) {
+        n += from_plc(doc, s_work + n, MDCU_TAG_MAX - n);
+        json_object_put(doc);
+    }
     if ((doc = load_json(MINIPLC_DLMS_MASTER_CFG)) != NULL) {
         n += from_dlms(doc, s_work + n, MDCU_TAG_MAX - n);
         json_object_put(doc);
@@ -459,7 +529,7 @@ void tag_registry_poll(void)
 {
     pthread_mutex_lock(&s_lock);
     bool changed = false;
-    for (int i = 0; i < 3 && !changed; i++) {
+    for (int i = 0; i < 4 && !changed; i++) {
         struct stat st;
         if (stat(k_file[i], &st) != 0) memset(&st, 0, sizeof(st));
         changed = st.st_ino != s_seen[i].st_ino || st.st_size != s_seen[i].st_size ||
@@ -479,12 +549,13 @@ static int check(struct json_object *doc, bool dlms, char *err, size_t en)
     struct json_object *c = get_obj(doc, "connection", json_type_object), *j = NULL;
     if (c && json_object_object_get_ex(c, "deviceName", &j) &&
         (!json_object_is_type(j, json_type_string) || !device_ok(json_object_get_string(j)))) {
-        snprintf(err, en, "connection.deviceName invalid (a-z first, then a-z 0-9 _, max %d, not \"sys\")",
+        snprintf(err, en, "connection.deviceName invalid (a-z first, then a-z 0-9 _, max %d, not \"sys\", \"plc\" or \"io\")",
                  TAG_DEVICE_LEN - 1);
         return -1;
     }
 
     int rc = -1;
+    struct json_object *plc = NULL;
     pthread_mutex_lock(&s_lock);              /* for s_work */
     struct json_object *other = load_json(dlms ? MINIPLC_MODBUS_MASTER_CFG : MINIPLC_DLMS_MASTER_CFG);
     char dev[TAG_DEVICE_LEN], odev[TAG_DEVICE_LEN];
@@ -521,9 +592,30 @@ static int check(struct json_object *doc, bool dlms, char *err, size_t en)
                 goto out;
             }
         }
+    /* registers the applied PLC program writes */
+    plc = load_json(MINIPLC_PLC_APPLIED);
+    struct json_object *binds = get_obj(get_obj(plc, "report", json_type_object), "binds", json_type_array);
+    for (uint32_t i = 0; i < n; i++) {
+        if (!s_work[i].enabled) continue;
+        const mdcu_tag_desc_t *a = &s_work[i].d;
+        uint64_t ae = (uint64_t)a->address + mdcu_tag_words(a);
+        if (ae > MDCU_PLC_TAG_BASE) {
+            snprintf(err, en, "read \"%s\": pool addresses from %u are reserved for PLC tags", a->label, MDCU_PLC_TAG_BASE);
+            goto out;
+        }
+        for (size_t k = 0; binds && k < json_object_array_length(binds); k++) {
+            struct json_object *b = json_object_array_get_idx(binds, k);
+            uint64_t ba = (uint64_t)get_int(b, "addr", 0), be = ba + (uint64_t)get_int(b, "words", 1);
+            if (!strcmp(get_str(b, "kind", ""), "regOut") && a->address < be && ba < ae) {
+                snprintf(err, en, "read \"%s\": pool address %u is written by the PLC program", a->label, a->address);
+                goto out;
+            }
+        }
+    }
     rc = 0;
 out:
     pthread_mutex_unlock(&s_lock);
+    if (plc) json_object_put(plc);
     if (other) json_object_put(other);
     return rc;
 }

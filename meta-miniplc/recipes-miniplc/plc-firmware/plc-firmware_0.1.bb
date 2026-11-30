@@ -1,19 +1,15 @@
-SUMMARY = "Mini PLC firmware — REST API, ladder runtime, GPIO, project apply (civetweb)"
-PR = "r10"
+SUMMARY = "Mini PLC firmware — REST API, tag registry, PLC projects (civetweb)"
+PR = "r11"
 HOMEPAGE = "https://github.com/"
 LICENSE = "MIT"
 LIC_FILES_CHKSUM = "file://${COMMON_LICENSE_DIR}/MIT;md5=0835ade698e0bcf8506ecda2f7b4f302"
 
-FILESEXTRAPATHS:prepend := "${THISDIR}/../plc-firmware-src:${THISDIR}/files:${THISDIR}/../dlms-common:${THISDIR}/../modbus-common:"
+FILESEXTRAPATHS:prepend := "${THISDIR}/../plc-firmware-src:${THISDIR}/files:${THISDIR}/../dlms-common:${THISDIR}/../modbus-common:${THISDIR}/../plc-runtime/files:"
 
 SRC_URI = " \
     file://CMakeLists.txt \
     file://plc_main.c \
     file://core/paths.h \
-    file://core/register_map.c \
-    file://core/register_map.h \
-    file://core/plc_engine.c \
-    file://core/plc_engine.h \
     file://core/ntp_watch.c \
     file://core/ntp_watch.h \
     file://core/tag_registry.c \
@@ -26,21 +22,15 @@ SRC_URI = " \
     file://api/rest_tags.c \
     file://api/rest_tags.h \
     file://api/rest_util.h \
+    file://api/rest_plc.c \
+    file://api/rest_plc.h \
+    file://plc_shm.c \
+    file://plc_shm.h \
+    file://plc_image.h \
+    file://plc_vm.h \
     file://config/device_config.c \
     file://config/device_config.h \
-    file://io/gpio_gpiod.c \
-    file://io/gpio_gpiod.h \
-    file://ladder/ladder_vm.c \
-    file://ladder/ladder_vm.h \
-    file://ladder/opcodes.h \
-    file://project/project_store.c \
-    file://project/project_store.h \
     file://hmi/hmi_fallback.h \
-    file://plugin/plugin_api.c \
-    file://plugin/plugin_api.h \
-    file://plugin/plugin_manager.c \
-    file://plugin/plugin_manager.h \
-    file://plugin/plc_plugin.h \
     file://plc-firmware.service \
     file://plc-firmware.init \
     file://miniplc-tmpfiles.conf \
@@ -56,8 +46,8 @@ INITSCRIPT_PACKAGES = "${PN}"
 INITSCRIPT_NAME:${PN} = "plc-firmware"
 INITSCRIPT_PARAMS:${PN} = "defaults 90 10"
 
-DEPENDS += "civetweb json-c libgpiod libmdcu-pool "
-RDEPENDS:${PN} += "civetweb json-c libgpiod libmdcu-pool unzip "
+DEPENDS += "civetweb json-c libmdcu-pool "
+RDEPENDS:${PN} += "civetweb json-c libmdcu-pool plc-runtime "
 
 SYSTEMD_SERVICE:${PN} = "plc-firmware.service"
 SYSTEMD_AUTO_ENABLE = "enable"

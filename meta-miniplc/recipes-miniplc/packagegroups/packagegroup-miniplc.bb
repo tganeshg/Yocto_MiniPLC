@@ -19,6 +19,7 @@ COMPATIBLE_MACHINE = "^rpi$"
 RDEPENDS:${PN} = "\
     libmdcu-pool \
     plc-firmware \
+    plc-runtime \
     miniplc-hmi \
     dlms-poller \
     modbus-poller \
