@@ -26,6 +26,9 @@ gcc "${F[@]}" "${SAN[@]}" -o image_fuzz "$HERE/host/image_fuzz.c" "${VM[@]}" -lm
 gcc "${F[@]}" -O2 "${NAMES[@]}" -o plcrt "$SRC"/plc_runtime_main.c "$SRC"/plc_{scan,exchange,control,io_stub,shm}.c "${VM[@]}" \
     "$POOL"/mdcu_{pool,tag}.c -lm -lpthread -lrt
 gcc "${F[@]}" -O2 "${NAMES[@]}" -o rt_tool "$HERE/host/rt_tool.c" "$SRC/plc_shm.c" "$POOL"/mdcu_{pool,tag}.c -lm -lpthread -lrt
+HMI="$LAYER/recipes-miniplc/miniplc-hmi/files"
+gcc "${F[@]}" "${SAN[@]}" "${J[@]}" -I"$HMI" -DMDCU_SHM_NAME='"/mdcu_plcview"' -DPLC_APPLIED_FILE="\"$OUT/applied.json\"" -o plc_view_test \
+    "$HERE/host/plc_view_test.c" "$HMI/plc_view.c" "$POOL"/mdcu_{pool,tag}.c "$JL" -lm -lpthread -lrt
 
 rc=0
 echo "== language"; PLCC="$OUT/plcc" FUZZ="${FUZZ:-200}" python3 "$HERE/language_test.py" || rc=1
@@ -38,4 +41,5 @@ print(json.dumps({"project": {"cycleMs": 10, "globals": [{"name": "g", "type": "
 PY
 ./plcc build p.img < p.json > /dev/null && ./image_fuzz p.img 200000 || rc=1
 echo "== runtime"; PLCC="$OUT/plcc" PLCRT="$OUT/plcrt" RTTOOL="$OUT/rt_tool" python3 "$HERE/runtime_test.py" || rc=1
+echo "== screen"; ./plc_view_test || rc=1
 exit $rc

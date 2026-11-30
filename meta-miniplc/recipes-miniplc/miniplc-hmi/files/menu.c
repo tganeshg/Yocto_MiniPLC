@@ -61,6 +61,7 @@ static bool theme_dark = true;
 #define TILE_PAD          8
 
 #define VIEW_UPDATE_SEC 1
+#define PLC_UPDATE_MS   200
 
 /* Device identity — placeholders until wired to firmware/API. */
 #define DEV_MODEL   "FXD-iX-R1"
@@ -184,6 +185,7 @@ static void settings_create(lv_obj_t *parent);
 static void about_create(lv_obj_t *parent);
 
 static void overview_update(void);
+static void plc_update(void);
 static void protocols_update(void);
 
 static void tabview_event_cb(lv_event_t *e);
@@ -214,6 +216,27 @@ static int read_cpu_temperature_c(float *temp_c)
 
 /* Parse the IPv4 default gateway from /proc/net/route.
  * The Gateway field is stored as a little-endian hex string. */
+/* CPU time used since the last call, in percent; -1 = not known yet. Not the load
+ * average: that counts waiting tasks and reads near 1 when tasks wake on the tick,
+ * as the PLC scan does. */
+static int read_cpu_load_pct(void)
+{
+    static unsigned long long last_busy, last_all;
+    unsigned long long v[8] = {0}, all = 0, busy;
+    FILE *f = fopen("/proc/stat", "r");
+    if (!f) return -1;
+    int n = fscanf(f, "cpu %llu %llu %llu %llu %llu %llu %llu %llu",
+                   &v[0], &v[1], &v[2], &v[3], &v[4], &v[5], &v[6], &v[7]);
+    fclose(f);
+    if (n < 4) return -1;
+    for (int i = 0; i < 8; i++) all += v[i];
+    busy = all - v[3] - v[4];                       /* idle, iowait */
+    int pct = last_all && all > last_all && busy >= last_busy ? (int)((busy - last_busy) * 100ULL / (all - last_all)) : -1;
+    last_busy = busy;
+    last_all  = all;
+    return pct;
+}
+
 static int read_default_gateway(char *out, size_t len)
 {
     FILE *f = fopen("/proc/net/route", "r");
@@ -476,6 +499,14 @@ static void set_tile_subtitle(tile_t *t, const char *txt)
 static void set_tile_led(tile_t *t, lv_color_t c)
 {
     if (t && t->led) lv_obj_set_style_bg_color(t->led, c, 0);
+}
+
+/* Whole tile; redrawn only where something changed. */
+static void show_tile(tile_t *t, const char *val, const char *sub, lv_color_t led)
+{
+    if (strcmp(lv_label_get_text(t->value), val) != 0)    set_tile_value(t, val);
+    if (strcmp(lv_label_get_text(t->subtitle), sub) != 0) set_tile_subtitle(t, sub);
+    if (!lv_color_eq(lv_obj_get_style_bg_color(t->led, 0), led)) set_tile_led(t, led);
 }
 
 /* Show a tag (ref NULL: there is none) on a tile. Its last good value stays
@@ -884,13 +915,14 @@ static void plc_create(lv_obj_t *parent)
     lv_obj_set_style_pad_all(parent, 0, 0);
     lv_obj_set_style_bg_color(parent, COL_BG_SCREEN, 0);
 
-    plc_state   = create_tile(parent, 0, 0, "PLC STATE",   "Stopped",   "ladder runtime");
-    plc_cycle   = create_tile(parent, 1, 0, "CYCLE TIME", "-- ms",     "scan period");
-    plc_inputs  = create_tile(parent, 2, 0, "INPUTS",     "0/16",      "digital in");
-    plc_outputs = create_tile(parent, 0, 1, "OUTPUTS",    "0/16",      "digital out");
-    plc_program = create_tile(parent, 1, 1, "PROGRAM",    "none",      "loaded project");
-    plc_runtime = create_tile(parent, 2, 1, "RUNTIME",    "v0.1",      "plc-firmware");
-    set_tile_led(&plc_state, COL_LED_RED);
+    /* Filled by plc_update(). Programs are written and started on the web UI. */
+    plc_state   = create_tile(parent, 0, 0, "PLC STATE",  "--", "");
+    plc_cycle   = create_tile(parent, 1, 0, "CYCLE TIME", "--", "");
+    plc_inputs  = create_tile(parent, 2, 0, "INPUTS",     "--", "");
+    plc_outputs = create_tile(parent, 0, 1, "OUTPUTS",    "--", "");
+    plc_program = create_tile(parent, 1, 1, "PROGRAM",    "--", "");
+    plc_runtime = create_tile(parent, 2, 1, "TIMING",     "--", "");
+    plc_update();
 }
 
 static void protocols_create(lv_obj_t *parent)
@@ -1059,9 +1091,9 @@ static void sys_pool_update(void)
 }
 
 /* Fill the PROTOCOL STATUS card: configured live protocols first (Modbus,
- * DLMS -- real connection state), then placeholders for MQTT / OPC UA / the
- * PLC runtime (no status feed yet), first four wins. A protocol that is not
- * configured is not listed. */
+ * DLMS) and the PLC with their real state, then placeholders for MQTT / OPC UA
+ * (no status feed yet), first four wins. A protocol that is not configured is
+ * not listed. */
 static void overview_proto_update(void)
 {
     struct { char name[24]; char st[32]; lv_color_t led; } row[8];
@@ -1095,10 +1127,18 @@ static void overview_proto_update(void)
         n++;
     }
 
+    plc_view_t pv;
+    pv_get(&pv);
+    snprintf(row[n].name, sizeof(row[n].name), "PLC");
+    if (!pv.alive)            { snprintf(row[n].st, sizeof(row[n].st), "Not running"); row[n].led = COL_LED_RED; }
+    else if (pv.state == 1)   { snprintf(row[n].st, sizeof(row[n].st), "Run  %u ms", pv.cycle_ms); row[n].led = COL_LED_GREEN; }
+    else if (pv.state == 2)   { snprintf(row[n].st, sizeof(row[n].st), "Fault");   row[n].led = COL_LED_RED; }
+    else                      { snprintf(row[n].st, sizeof(row[n].st), "Stopped"); row[n].led = COL_LED_OFF; }
+    n++;
+
     /* Placeholders (unchanged from before; no status feed yet). */
     snprintf(row[n].name, sizeof(row[n].name), "MQTT");        snprintf(row[n].st, sizeof(row[n].st), "Connected"); row[n++].led = COL_LED_GREEN;
     snprintf(row[n].name, sizeof(row[n].name), "OPC UA");      snprintf(row[n].st, sizeof(row[n].st), "Idle");      row[n++].led = COL_LED_YELLOW;
-    snprintf(row[n].name, sizeof(row[n].name), "PLC Runtime"); snprintf(row[n].st, sizeof(row[n].st), "5 ms");      row[n++].led = COL_LED_GREEN;
 
     for (int i = 0; i < 4; i++) {
         if (!ov_ptile[i].nm) continue;
@@ -1135,13 +1175,11 @@ static void overview_update(void)
     /* ---- CPU load + memory gauges, device-card uptime ---- */
     struct sysinfo si;
     if (sysinfo(&si) == 0) {
-        int ncpu = get_nprocs();
-        if (ncpu < 1) ncpu = 1;
-        float load1    = si.loads[0] / 65536.0f;      /* 1-min load average */
-        int   load_pct = (int)((load1 / ncpu) * 100.0f);
-        if (load_pct > 100) load_pct = 100;
-        snprintf(buf, sizeof(buf), "%d%%", load_pct);
-        set_gauge(&ov_g_load, load_pct, buf, COL_ACCENT);
+        int load_pct = read_cpu_load_pct();
+        if (load_pct >= 0) {
+            snprintf(buf, sizeof(buf), "%d%%", load_pct);
+            set_gauge(&ov_g_load, load_pct, buf, COL_ACCENT);
+        }
 
         unsigned long long total = (unsigned long long)si.totalram * si.mem_unit;
         unsigned long long freeb = (unsigned long long)si.freeram  * si.mem_unit;
@@ -1205,6 +1243,64 @@ static void overview_update(void)
     }
 
     overview_proto_update();
+}
+
+/* "2 of 4 on" and which ones. */
+static void plc_io_tile(tile_t *t, const plc_view_t *p, uint8_t bits, const char *name)
+{
+    if (!p->io_ok) {
+        show_tile(t, "--", "no data", COL_LED_OFF);
+        return;
+    }
+    char val[24], sub[48] = "all off";
+    int on = 0, len = 0;
+    for (int i = 0; i < PV_IO; i++)
+        if (bits & (1u << i)) { on++; len += snprintf(sub + len, sizeof(sub) - (size_t)len, "%s%s%d", len ? ", " : "on: ", name, i + 1); }
+    snprintf(val, sizeof(val), "%d of %d on", on, PV_IO);
+    show_tile(t, val, sub, on ? COL_LED_GREEN : COL_LED_OFF);
+}
+
+static void plc_update(void)
+{
+    plc_view_t p;
+    char val[64], sub[96];
+    pv_get(&p);
+
+    if (!p.alive)          show_tile(&plc_state, "Not running", "no data from plc-runtime", COL_LED_RED);
+    else if (p.state == 1) show_tile(&plc_state, "Running", "program is executing", COL_LED_GREEN);
+    else if (p.state == 2) show_tile(&plc_state, "Fault", "outputs safe, see web UI", COL_LED_RED);
+    else                   show_tile(&plc_state, "Stopped", "start it on the web UI", COL_LED_OFF);
+
+    if (p.alive) {
+        if (p.programs) snprintf(val, sizeof(val), "%u ms", p.cycle_ms);
+        else            snprintf(val, sizeof(val), "--");
+        snprintf(sub, sizeof(sub), "scan %.2f, max %.2f ms", p.scan_us / 1000.0, p.scan_max_us / 1000.0);
+        show_tile(&plc_cycle, val, sub, p.state == 1 ? COL_LED_GREEN : COL_LED_OFF);
+
+        snprintf(val, sizeof(val), "%lu missed", (unsigned long)p.missed);
+        if (p.math_errors) snprintf(sub, sizeof(sub), "%lu calculation errors", (unsigned long)p.math_errors);
+        else               snprintf(sub, sizeof(sub), "latest start %.2f ms", p.late_max_us / 1000.0);
+        show_tile(&plc_runtime, val, sub, p.missed || p.math_errors ? COL_LED_YELLOW : COL_LED_GREEN);
+    } else {
+        show_tile(&plc_cycle, "--", "no data", COL_LED_OFF);
+        show_tile(&plc_runtime, "--", "no data", COL_LED_OFF);
+    }
+
+    plc_io_tile(&plc_inputs,  &p, p.di,   "DI");
+    plc_io_tile(&plc_outputs, &p, p.dout, "DO");
+
+    if (p.programs) {
+        char when[32] = "";
+        time_t t = (time_t)p.applied;
+        struct tm tmv;
+        if (p.applied && localtime_r(&t, &tmv)) strftime(when, sizeof(when), ", %d/%m %H:%M", &tmv);
+        if (p.programs == 1) snprintf(val, sizeof(val), "%s", p.program);
+        else                 snprintf(val, sizeof(val), "%d programs", p.programs);
+        snprintf(sub, sizeof(sub), "version %u%s", p.version, when);
+        show_tile(&plc_program, val, sub, COL_ACCENT);
+    } else {
+        show_tile(&plc_program, "none", "apply one on the web UI", COL_LED_OFF);
+    }
 }
 
 static void protocols_update(void)
@@ -1741,6 +1837,13 @@ void menu_loop(void)
                                       timeinfo->tm_mon + 1,
                                       timeinfo->tm_year + 1900);
             }
+        }
+
+        /* I/O changes faster than once a second */
+        static uint32_t plc_tick;
+        if (mmInst.current_mmId == mm_plc_id && lv_tick_elaps(plc_tick) >= PLC_UPDATE_MS) {
+            plc_update();
+            plc_tick = lv_tick_get();
         }
 
         uint32_t now = (uint32_t)time(NULL);
