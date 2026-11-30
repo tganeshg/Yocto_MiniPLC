@@ -58,9 +58,18 @@ def do():
 
 
 def cmd(c):
-    s = socket.socket(socket.AF_UNIX)
-    s.settimeout(10)
-    s.connect(ENV["PLC_SOCKET"])
+    end = time.time() + 1
+    while True:
+        s = socket.socket(socket.AF_UNIX)
+        s.settimeout(10)
+        try:
+            s.connect(ENV["PLC_SOCKET"])
+            break
+        except ConnectionRefusedError:               # for about 30 ms after a crash nobody listens
+            s.close()
+            if time.time() > end:
+                raise
+            time.sleep(0.01)
     s.send(c.encode() + b"\n")
     r = s.recv(300).decode().strip()
     s.close()
