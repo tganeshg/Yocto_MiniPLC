@@ -62,6 +62,7 @@ bitbake rpi-test-image              # full image (includes packagegroup-miniplc)
 # single recipe
 bitbake libmdcu-pool
 bitbake plc-firmware
+bitbake plc-runtime
 bitbake miniplc-hmi
 bitbake mini-plc-web
 
@@ -120,6 +121,17 @@ PI_IP=10.42.0.252 python3 meta-miniplc/tests/modbus/run_modbus_test.py   # Modbu
 python3 meta-miniplc/tests/modbus/modbus_sim.py --live                   # demo device on port 5020
 ```
 
+PLC (design and results: `meta-miniplc/Docs/design/02-plc.md`):
+
+```bash
+meta-miniplc/tests/plc/run_host_test.sh            # language, images, runtime on the PC, no Pi (needs gcc, cmake)
+python3 meta-miniplc/tests/plc/run_plc_api_test.py # REST, apply, faults, Modbus to output on the Pi (drives io.do1, io.do2)
+python3 meta-miniplc/tests/plc/run_jitter_test.py  # constant cycle time under load; --runtime for the real runtime
+```
+
+**Every new feature must pass `run_jitter_test.py`**: scan start at most 1 ms late, no
+missed cycle. Never give anything but `plc-runtime` real-time priority.
+
 DLMS has a host-only test that needs no Pi — it builds the real `dlms-poller`
 code + Gurux bridge natively and runs it against a simulator:
 
@@ -145,13 +157,14 @@ misbehave, saves settings over REST and checks `/api/tags/values`. Override with
 
 `meta-miniplc` sits on top of `meta-raspberrypi` at `BBFILE_PRIORITY = 20`
 (above meta-oe's 6 and meta-raspberrypi's 9), so its bbappends and the
-higher-versioned `lvgl_9.4.0.bb` win cleanly over upstream. Six product
+higher-versioned `lvgl_9.4.0.bb` win cleanly over upstream. Seven product
 recipes, tied together by `packagegroup-miniplc.bb`:
 
 | Recipe | Builds | Source |
 |--------|--------|--------|
 | `libmdcu-pool` | `libmdcu_pool.so` — shared 50k×16-bit register pool | `recipes-miniplc/libmdcu-pool/files/` |
-| `plc-firmware` | REST API + ladder-logic VM (civetweb, port 5080) | `recipes-miniplc/plc-firmware-src/` |
+| `plc-firmware` | REST API, tag registry, PLC projects (civetweb, port 5080) | `recipes-miniplc/plc-firmware-src/` |
+| `plc-runtime` | `plc-runtime` (real-time PLC process, owns the GPIO lines) and `plc-compiler` (LD + ST, checks, tests, simulator) | `recipes-miniplc/plc-runtime/files/` |
 | `miniplc-hmi` | LVGL 9.4.0 touchscreen app (`/usr/bin/miniplc-hmi`) | `recipes-miniplc/miniplc-hmi/files/` |
 | `dlms-poller` | Standalone DLMS/COSEM meter poller (`/usr/bin/dlms-poller`) — the **only** binary that links Gurux (GPL-2.0) | `recipes-miniplc/dlms-poller/files/` + shared parser in `recipes-miniplc/dlms-common/` |
 | `modbus-poller` | Standalone Modbus TCP/RTU master (`/usr/bin/modbus-poller`), the only binary that links libmodbus | `recipes-miniplc/modbus-poller/files/` + shared parser in `recipes-miniplc/modbus-common/` |
@@ -162,17 +175,15 @@ recipes, tied together by `packagegroup-miniplc.bb`:
 `libmdcu-pool` is the single source of truth: a shared-memory (`/dev/shm`)
 50,000×16-bit register pool that `plc-firmware`, `miniplc-hmi` and
 `dlms-poller` link against directly (not over a socket). Layout is defined in
-`mdcu_regmap.h`. The ladder VM does **not** use it yet: it has its own register
-map (`plc-firmware-src/core/register_map.c`). Multi-word values are always low
+`mdcu_regmap.h`. Multi-word values are always low
 word first (strings low byte first), whatever byte order the device uses.
 
 ```
 Browser (:80) → nginx → /api/*  → plc-firmware (civetweb :5080)
-                                      ├─ Ladder VM (own register map, not the pool)
                                       ├─ Register Pool (libmdcu-pool)
                                       │    GET /api/regs?start=&count=   (bulk read)
                                       │    GET /api/regmap               (metadata)
-                                      ├─ GPIO (libgpiod)
+                                      ├─ PLC projects /api/plc/* → plc-compiler (child process), plc-runtime (socket)
                                       └─ Protocol config REST (Modbus, DLMS, NTP, time zone)
                         → /*      → React/Vite SPA (polls /api/regs live)
 
@@ -180,6 +191,8 @@ Touchscreen (miniplc-hmi, LVGL, DRM-first display init)
   └─ menu.c tabs: Overview / PLC / Protocols (Modbus) / DLMS / IoT / Settings / About
        Modbus and DLMS are only shown (modbus_view, dlms_view)
        (config file + pool), never by linking the poller
+
+plc-runtime (own process, real-time) GPIO + program scan; pool only through its exchange thread
 
 modbus-poller (own process) polls Modbus devices -> tags + MDCU_SYS_MBM_* status
 
@@ -207,6 +220,17 @@ tag has one writer, its driver. Screens show tags generically (web `domain/tags.
 `useTags`, HMI `set_tile_tag()`), never a value without its quality. When the shared-memory layout changes, bump
 `MDCU_VERSION` and the number in `MDCU_SHM_NAME`, and restart every user of the pool.
 
+### PLC
+
+`plc-compiler` turns a project (JSON: LD rungs, ST text) into one bytecode image; the same
+VM (`plc_vm.c`) runs it in `plc-runtime`, the simulator and the tests. The scan thread
+(`plc_scan.c`) has a deadline: no locks, files, allocation, logging or pool access there.
+Values go through triple buffers to the exchange thread (20 ms). Status and live values:
+shared memory `plc_shm.h`. PLC tags live at pool registers 48000+, I/O at 5000+.
+
+The kernel is PREEMPT_RT (`recipes-kernel/linux/`, patch must match the kernel version;
+`MINIPLC_RT = "0"` in local.conf builds the stock one). Keep the USB FIQ on.
+
 ### Naming-clash bridge pattern
 
 Third-party C libraries whose public symbols would clash with this
@@ -226,7 +250,7 @@ devices, never the other way around). Priority order: Modbus TCP first
 ### Config persistence
 
 Protocol and device config lives in `/etc/plc/` (`modbus_master.json`,
-`dlms_master.json` mode 0600, `ntp.json`, `tags.json`). `plc-firmware` validates and writes
+`dlms_master.json` mode 0600, `ntp.json`, `tags.json`; PLC: `plc/` with draft, applied program, versions, state). `plc-firmware` validates and writes
 it via REST, then restarts the consumer: `modbus-poller` for Modbus, `dlms-poller` for
 DLMS, chronyd for NTP (`/etc/chrony.conf` is generated from `ntp.json`). The
 time zone is `/etc/localtime` + `/etc/timezone`. The HMI theme is still in

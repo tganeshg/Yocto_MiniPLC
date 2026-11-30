@@ -58,7 +58,8 @@ meta-miniplc/
 │   ├── modbus-common/, driver-common/          settings parser / process frame shared by the drivers
 │   ├── dlms-poller/                            DLMS/COSEM meter poller process (only Gurux/GPL binary)
 │   ├── dlms-common/                            DLMS config parser shared by poller + HMI
-│   ├── plc-firmware/                           REST API + ladder runtime recipe
+│   ├── plc-runtime/                            PLC runtime (real-time) and compiler
+│   ├── plc-firmware/                           REST API recipe
 │   ├── plc-firmware-src/                       plc-firmware C/C++ source tree
 │   ├── web/                                    React/Vite web UI source (in-layer)
 │   ├── mini-plc-web/                           Web packaging recipe (Vite build → nginx)
@@ -74,7 +75,8 @@ meta-miniplc/
 | Recipe          | What it builds                                            |
 |-----------------|-----------------------------------------------------------|
 | `libmdcu-pool`  | `libmdcu_pool.so` — shared 50k×16-bit register pool        |
-| `plc-firmware`  | C/C++ REST API + ladder-logic VM (civetweb on :5080)      |
+| `plc-firmware`  | REST API, tag registry, PLC projects (civetweb on :5080)  |
+| `plc-runtime`   | PLC runtime (own real-time process) and LD/ST compiler    |
 | `miniplc-hmi`   | LVGL 9.4.0 touchscreen app (`/usr/bin/miniplc-hmi`)        |
 | `modbus-poller` | Modbus TCP/RTU master                                     |
 | `dlms-poller`   | DLMS/COSEM meter poller; links GPL-2.0 Gurux              |

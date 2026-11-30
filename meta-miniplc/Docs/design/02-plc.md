@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Status | **APPROVED 2026-11-29**, all eight recommendations in §11 accepted |
+| Status | **APPROVED 2026-11-29**, all eight recommendations in §11 accepted. Steps 0 to 7 built and tested on the Pi B+ the same day; step 8 (24-hour run, image) open. What turned out differently: §12 |
 | Builds on | Design 01 (tags), all six steps done, `main` at `d3ccb74` |
 | Reference | `studio.rungs.dev` 1.9.0, reviewed hands-on. Ideas only: no code, artwork, examples or texts are copied |
 | Not in scope | PLC screen on the touchscreen (decided later) |
@@ -124,9 +124,9 @@ change every second or slower. Local GPIO has no such delay.
 
 - PREEMPT_RT patch for 5.15, added with a `.bbappend` and config fragment in
   `meta-miniplc`. `meta-raspberrypi` stays untouched.
-- The USB driver's fast interrupt must be off with this kernel
-  (`dwc_otg.fiq_enable=0 dwc_otg.fiq_fsm_enable=0`). OSADL runs a single-core Pi
-  this way and reports it stable.
+- The USB driver's fast interrupt (FIQ) stays on, with a patch of ours that makes
+  it safe on this kernel. The usual advice, to switch it off, does not work on the
+  B+: see §12.
 - The cost is lower network speed and some CPU. We measure both.
 - Also: gzip and long cache time for the web files, so a page load is
   small and happens once per version.
@@ -325,20 +325,20 @@ Bottom: errors, warnings, info, tests; clicking one jumps to its place.
 | `plc-firmware` | REST below. **Removed:** scan thread, `ladder_vm`, `register_map`, `/api/registers`, `/api/io/do`, `/api/project/*`, `/api/program/*`, in-process plugins. `/api/io` is kept, from tags |
 | Tag registry | New sources `plc` and `io`; refuses a Modbus or DLMS address the PLC writes |
 | `libmdcu-pool` | None expected to the layout. Used only by the exchange thread |
-| Kernel | Real-time patch and config fragment, two boot parameters |
+| Kernel | Real-time patch, two small patches of ours, config fragment |
 | nginx | gzip, cache headers |
 | HMI | None. Its fixed "PLC Runtime 5 ms" row should later use `plc.*` tags |
 
 | REST | Purpose |
 |---|---|
-| `GET/PUT /api/plc/project` | Draft, with a revision number |
+| `GET/POST /api/plc/project` | Draft, with a revision number |
 | `POST /api/plc/check` | Errors and warnings with positions, size, estimated time |
 | `POST /api/plc/test` | Run test cases |
-| `POST /api/plc/sim/...` | Start, step, set inputs, values, stop |
+| `POST /api/plc/sim` | Start, step, set inputs, values, stop |
 | `POST /api/plc/apply`, `/rollback` | Check again, then swap |
 | `GET /api/plc/versions` | Last 5 |
 | `POST /api/plc/run`, `/stop`, `/reset` | State |
-| `GET /api/plc/status`, `/online` | Timing, state, live values |
+| `GET /api/plc/status`, `POST /api/plc/online` | Timing, state, live values |
 
 Files: `/etc/plc/plc/` (draft, applied program, versions), written atomically.
 New status tags: `plc.state`, `plc.scan_us`, `plc.scan_max_us`,
@@ -382,3 +382,54 @@ Each ends with tests on the Pi and stops for approval, as in design 01.
 | 6 | Outputs on stop, fault and crash | **Off**, hold selectable per output |
 | 7 | Failed test cases block apply, with a confirmed override | **Yes** |
 | 8 | Downloads: kernel RT patch (kernel.org, for step 0) and CodeMirror 6 (npm, MIT, ST editor, for step 4) | **Yes to both**; sizes stated before each download |
+
+## 12. Results and what turned out differently
+
+### Step 0: real-time kernel, GO
+
+Same test (`tests/plc/run_jitter_test.py`), same Pi B+, product running:
+
+| Load | Stock kernel: start late, at most | Real-time kernel |
+|---|---|---|
+| CPU | 0.20 ms | 0.16 ms |
+| SD card writes | 0.35 ms | 0.18 ms |
+| Web pages flat out | 6.6 ms | **0.17 ms** |
+| REST flat out | 1.7 ms | **0.16 ms** |
+| Ping flood | 0.66 ms | 0.14 ms |
+| All together | **14.5 ms, 29 cycles missed** | **0.17 ms, none missed** |
+| All together, 10 minutes (60,000 cycles) | | **0.17 ms, none missed** |
+
+The real `plc-runtime` with a 2,684-instruction program, all loads, 3 minutes: 18,587
+cycles, at most 0.24 ms late, none missed, scan 0.39 ms on average and 0.58 ms at most.
+Idle CPU with the product running: 79 %. Download speed 2.9 MB/s.
+
+Patches needed (in `recipes-kernel/linux/`):
+
+1. **`patch-5.15.92-rt57`** from kernel.org. Applies without conflicts.
+2. **USB fast interrupt.** With it off, as usually advised, the B+ takes about 10,000
+   USB interrupts a second, each in three threads, and has no CPU time left. With it
+   on, the USB driver had no locks at all on a single-core real-time kernel (it tests
+   `CONFIG_PREEMPT`), and sections that block the fast interrupt could be preempted. Fixed.
+3. **Display.** `dma_sync_wait()` spins; from the display driver's interrupt thread
+   that kept the DMA thread from ever reporting completion. At HMI start the CPU was
+   blocked for about 3 s. It sleeps between checks now.
+
+Seen under full load for 10 minutes: two short touch-panel read errors (it retries at
+the next poll). Not compared with the stock kernel yet.
+
+### The rest
+
+- **Scheduler throttling** is switched off by `plc-runtime` (`sched_rt_runtime_us` = -1). It
+  would stop the scan for 50 ms whenever all real-time work together, interrupt
+  threads included, takes 95 % of a second.
+- **Empty ladder branches** are errors: they would always pass power.
+- Own blocks are copied in at every call, so there is no call stack and nested or
+  recursive calls cannot change the scan time unexpectedly.
+- Logic has no short-circuit: both sides of AND and OR are always worked out.
+- The online view copies at most 1,024 values per cycle. A program with more values
+  shows a view put together over several cycles.
+- Retained values are saved once a minute and on a clean stop. A crash of the runtime
+  falls back to the last saved values.
+- The **`.OK` warning** is per project, not per output: it appears when outputs are driven
+  and a tag's quality is never used anywhere.
+- Not built: print, forcing values, array and string instructions, process blocks.

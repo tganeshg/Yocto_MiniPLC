@@ -30,7 +30,9 @@ source poky/oe-init-build-env build
 | Component        | Recipe            | Notes                                  |
 |------------------|-------------------|----------------------------------------|
 | Register pool    | `libmdcu-pool`    | 50k-word shared pool (`/dev/shm`)      |
-| PLC firmware     | `plc-firmware`    | REST API, ladder runtime, GPIO         |
+| PLC firmware     | `plc-firmware`    | REST API, tags, PLC projects           |
+| PLC runtime      | `plc-runtime`     | Real-time scan, GPIO, LD/ST compiler   |
+| Kernel           | `virtual/kernel`  | PREEMPT_RT, see recipes-kernel/linux   |
 | On-device HMI    | `miniplc-hmi`     | LVGL dashboard (DRM + touch)           |
 | Web UI           | `mini-plc-web`    | React/Vite dashboard                   |
 

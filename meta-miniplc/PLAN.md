@@ -16,7 +16,8 @@
 |-----------|------------------------|------|
 | **Register Pool** (`libmdcu-pool`) | `recipes-miniplc/libmdcu-pool/` | Shared 50k×16-bit pool — single source of truth |
 | **LVGL HMI** (`miniplc-hmi`) | `recipes-miniplc/miniplc-hmi/files/` | Local touchscreen UI |
-| **PLC Firmware** (`plc-firmware`) | `recipes-miniplc/plc-firmware-src/` | REST API + ladder runtime |
+| **PLC Firmware** (`plc-firmware`) | `recipes-miniplc/plc-firmware-src/` | REST API, tag registry, PLC projects |
+| **PLC runtime** (`plc-runtime`) | `recipes-miniplc/plc-runtime/` | Real-time scan, GPIO, LD/ST compiler |
 | **DLMS poller** (`dlms-poller`) | `recipes-miniplc/dlms-poller/` + `dlms-common/` | Standalone DLMS/COSEM client; only Gurux-linked binary |
 | **Web UI** (`mini-plc-web`) | `recipes-miniplc/web/` (source) → `mini-plc-web/` (recipe) | Browser-based dashboard / PLC programmer |
 
@@ -31,12 +32,10 @@
 Browser (port 80)
   └─ nginx
        ├─ /api/*  →  plc-firmware (civetweb :5080)
-       │               ├─ Ladder VM (own 512-entry register map; NOT yet
-       │               │             connected to the shared pool)
        │               ├─ Register Pool (libmdcu-pool, 50k×16-bit)
        │               │     ├─ GET /api/regs?start=&count=   (bulk read)   ✅
        │               │     └─ GET /api/regmap               (metadata)    ✅
-       │               ├─ GPIO (libgpiod)
+       │               ├─ PLC projects (/api/plc/*) → plc-compiler, plc-runtime  ✅
        │               └─ Config REST: Modbus, DLMS, NTP, time zone      ✅
        └─ /*      →  React/Vite SPA (reads /api/regs live)     ✅ Phase 4 (partial)
 
@@ -119,7 +118,26 @@ their state. Checked in the browser (light, dark, phone width, firmware stopped,
 poller stopped); the HMI tiles still have to be looked at on the touchscreen.
 `plc-firmware` r10. All tests pass on the Pi: Modbus 42/42, DLMS tags 28/28, tags API
 81/81, pool 164/164, DLMS 7/7, faults 18/18, DLMS REST 39/39, time zone 24/24.
-**The tag phase is complete; no full image built with it yet.**
+**The tag phase is complete** and in the full image built 2026-11-29 (`d3ccb74`).
+
+---
+
+## PLC phase (Docs/design/02-plc.md)
+
+Built and tested on the Pi B+ on 2026-11-29:
+
+- **Real-time kernel** (5.15.92-rt57 plus two patches): scan start at most 0.17 ms late in
+  60,000 cycles under full load; the stock kernel was up to 14.5 ms late and missed cycles.
+- **`plc-runtime`** (r0) replaces the ladder engine, GPIO and plugin code that was in
+  `plc-firmware` (r11): own process, constant cycle, safe outputs, faults, versions, roll back,
+  retained values. `plc-compiler`: LD and ST, checks, test cases, simulator.
+- **Web page** Configuration > PLC: ladder and text editors, variables, tests, trend, runtime,
+  simulation, online view, examples, import / export.
+- Tests: host 270 + 49 (and 200,000 damaged images), PLC API 63/63, jitter all pass; earlier tests
+  all pass on the new kernel.
+
+**Open:** 24-hour run; touch by hand: drag and drop, the HMI on the new kernel; PLC screen on the
+touchscreen (not decided); no login on the web interface.
 
 ---
 
@@ -373,15 +391,8 @@ card shows local time in the chosen zone with UTC underneath.
 
 - Try a real meter (the simulator only proves protocol conformance for the
   happy path; vendor quirks, ciphering and big object lists are untested).
-- **Ladder VM is not connected to the shared pool**: it uses its own register
-  map (`core/register_map.c`), so PLC logic cannot see DLMS/Modbus values yet.
-- **Word order differs by protocol**: Modbus mirrors multi-word values high
-  word first, DLMS low word first (the pool's native order). Unify before
-  anything reads both.
 - Not checked: the touchscreen itself (DLMS tab, Overview tiles, clock,
   "Poller stopped").
-- A single reading that keeps failing while the meter stays connected still
-  shows its last value as live (staleness is per link, not per reading).
 - Overview CPU load, memory, network, fieldbus, MQTT, OPC UA and PLC Runtime
   values are placeholders.
 - DLMS not supported: ciphering, HLS authentication, HDLC over serial/optical,
@@ -583,7 +594,7 @@ environment variables.
 
 ### PLC firmware — `recipes-miniplc/plc-firmware-src/`
 - `api/rest_api.c` — `/api/regs`, `/api/regmap`, Modbus/DLMS/NTP/time zone config
-- `plugin/plugin_api.c` — **Phase 3** plugin listing
+- `api/rest_plc.c` — PLC projects
 
 ### Web — `recipes-miniplc/web/` (source) + `mini-plc-web/` (recipe)
 - React/Vite source now lives in-layer at `recipes-miniplc/web/src/`.
