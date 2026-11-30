@@ -112,7 +112,7 @@ function outputsFrom(ser) {
 
 /* ---- one rung ---- */
 
-function Rung({ rung, ri, count, blocks, selected, onSelect, onDrop, onDragEl, readOnly, probe, live, errs, dragging, minW }) {
+export function Rung({ rung, ri, count, blocks, selected, onSelect, onDelete, onDrop, onDragEl, readOnly, probe, live, errs, dragging, minW }) {
   const m = useMemo(() => measure(rung.logic, blocks), [rung.logic, blocks]);
   const out = [];
   const online = !!probe;
@@ -120,11 +120,14 @@ function Rung({ rung, ri, count, blocks, selected, onSelect, onDrop, onDragEl, r
   const W = Math.max(m.w + 60, minW), y0 = m.up + 4, H = m.up + m.down + 8;
   const extra = W - 44 - m.w;                           // outputs stand at the right rail
 
+  /* path is null when the whole rung is selected */
+  const isSel = (path, index) => selected?.rung === ri && selected.path?.join() === path.join() && selected.index === index;
+
   const drop = (path, index, x, y, w = GAP) => {
     if (readOnly) return;
     const at = { rung: ri, path, index };
     out.push(
-      <g key={`d${key++}`} className={`plc-drop${dragging ? " is-armed" : ""}${selected?.rung === ri && selected.index === index && selected.path.join() === path.join() ? " is-over" : ""}`}
+      <g key={`d${key++}`} className={`plc-drop${dragging ? " is-armed" : ""}${isSel(path, index) ? " is-over" : ""}`}
         onDragOver={(ev) => { ev.preventDefault(); ev.currentTarget.classList.add("is-over"); }}
         onDragLeave={(ev) => ev.currentTarget.classList.remove("is-over")}
         onDrop={(ev) => { ev.preventDefault(); ev.stopPropagation(); ev.currentTarget.classList.remove("is-over"); onDrop(at, ev); }}
@@ -174,7 +177,7 @@ function Rung({ rung, ri, count, blocks, selected, onSelect, onDrop, onDragEl, r
       return any;
     }
     const e = k.n, on = online ? !!probe(e.id) : false;
-    const sel = selected?.rung === ri && selected.index == null && selected.path.join() === path.join();
+    const sel = isSel(path, undefined);
     const cover = e.t === "box" ? [x, y - 12, BOX_W, k.down + 12] : [x, y - 32, CW, RH - 4];
     out.push(
       <g key={e.id || `e${key++}`}>
@@ -196,7 +199,10 @@ function Rung({ rung, ri, count, blocks, selected, onSelect, onDrop, onDragEl, r
   const rsel = selected?.rung === ri && selected.path == null;
   return (
     <div className={`plc-rung${rung.disabled ? " is-off" : ""}${rsel ? " is-sel" : ""}${errs.has(`r${ri + 1}`) ? " is-err" : ""}`} data-rung={ri}>
-      <button type="button" className="plc-rungno" title="Select rung" aria-label={`Rung ${ri + 1} of ${count}`} onClick={() => onSelect({ rung: ri, path: null })}>{ri + 1}</button>
+      <div className="plc-rungside">
+        <button type="button" className="plc-rungno" title="Select rung" aria-label={`Rung ${ri + 1} of ${count}`} onClick={() => onSelect({ rung: ri, path: null })}>{ri + 1}</button>
+        {!readOnly && <button type="button" className="plc-rungdel" title={`Delete rung ${ri + 1}`} aria-label={`Delete rung ${ri + 1}`} onClick={() => onDelete(ri)}><i className="bi bi-trash" /></button>}
+      </div>
       <div className="plc-rungbody">
         {(rung.comment || rung.disabled) && (
           <div className="plc-comment">{rung.disabled && <span className="badge text-bg-secondary me-2">disabled</span>}{rung.comment}</div>
@@ -278,7 +284,10 @@ export default function LadderEditor({ unit, onChange, readOnly, project, names,
     if (readOnly) return;
     let list = rungs, r = ri;
     if (list.length === 0) { list = [newRung()]; r = 0; }
-    const pt = selected?.index != null ? { path: selected.path, index: selected.index } : insertPoint(list[r], selected?.path);
+    /* the selected place may be gone, for example after undo */
+    const gap = selected?.index != null && nodeAt(list[r], selected.path)?.t === "ser";
+    const el = selNode && insertPoint(list[r], selected.path);
+    const pt = gap ? { path: selected.path, index: selected.index } : el || insertPoint(list[r], null);
     const next = list.map((x, i) => (i === r ? insertInto(x, pt.path, pt.index, node) : x));
     set(next);
     const path = [...pt.path, "items", pt.index];
@@ -295,12 +304,16 @@ export default function LadderEditor({ unit, onChange, readOnly, project, names,
     }
     setDrag(null);
   };
+  const deleteRung = (i) => {
+    if (readOnly || !rungs[i]) return;
+    set(rungs.filter((_, k) => k !== i));
+    setSelected(null);
+  };
   const remove = () => {
     if (readOnly || !selected) return;
-    if (selected.path === null) {
-      set(rungs.filter((_, i) => i !== selected.rung));
-      setSelected(null);
-    } else if (selNode) {
+    const empty = selected.index != null && rungs[selected.rung]?.logic.items.length === 0;
+    if (selected.path === null || empty) deleteRung(selected.rung);
+    else if (selNode) {
       setRung(selected.rung, (r) => removeAt(r, selected.path));
       setSelected({ rung: selected.rung, path: null });
     }
@@ -355,7 +368,8 @@ export default function LadderEditor({ unit, onChange, readOnly, project, names,
 
   const change = (fn) => setRung(selected.rung, (r) => replaceAt(r, selected.path, fn));
   const def = selNode?.t === "box" ? boxDef(selNode.fn, blocks) : null;
-  const par = selected?.path ? parentPar(selected.path) : null;
+  const parAt = selected?.path ? parentPar(selected.path) : null;
+  const par = parAt && nodeAt(rungs[selected.rung], parAt)?.t === "par" ? parAt : null;
   const ownBlocks = blocks.filter((b) => b.name !== unit.name);
   const items = GROUPS[group] ? GROUPS[group].items : ownBlocks.map((b) => boxDef(b.name, blocks));
   const isDeclared = selNode?.inst && (unit.vars || []).some((v) => v.name.toLowerCase() === selNode.inst.trim().toLowerCase());
@@ -446,9 +460,14 @@ export default function LadderEditor({ unit, onChange, readOnly, project, names,
             )}
           </>
         ) : (
-          <span className="text-secondary small">
+          <>
+          <span className="text-secondary small align-self-center">
             {readOnly ? "Click an element to see its details." : selected?.index != null ? "Choose an element above to insert it here." : "Click an element or a rung number to edit it. Drag elements onto a wire."}
           </span>
+          {!readOnly && selected?.index != null && rungs[selected.rung] && (
+            <button type="button" className="btn btn-outline-danger btn-sm ms-auto" onClick={() => deleteRung(selected.rung)}><i className="bi bi-trash me-1" />Delete rung {selected.rung + 1}</button>
+          )}
+          </>
         )}
         {copied && !readOnly && <button type="button" className={`btn btn-outline-secondary btn-sm${selNode || selected?.path === null ? "" : " ms-auto"}`} title="Paste" aria-label="Paste" onClick={paste}><i className="bi bi-clipboard" /></button>}
       </div>
@@ -457,10 +476,10 @@ export default function LadderEditor({ unit, onChange, readOnly, project, names,
 
       <div className="plc-rungs" onDragEnd={() => setDrag(null)}>
         {rungs.map((r, i) => (
-          <Rung key={r.id || i} rung={r} ri={i} count={rungs.length} blocks={blocks} selected={selected} onSelect={setSelected} onDrop={dropAt} onDragEl={setDrag}
+          <Rung key={r.id || i} rung={r} ri={i} count={rungs.length} blocks={blocks} selected={selected} onSelect={setSelected} onDelete={deleteRung} onDrop={dropAt} onDragEl={setDrag}
             readOnly={readOnly} probe={probe} live={live} errs={errs} dragging={!!drag} minW={width} />
         ))}
-        {!readOnly && <button type="button" className="plc-addrung" onClick={() => { setSelected({ rung: rungs.length - 1, path: null }); set([...rungs, newRung()]); }}><i className="bi bi-plus-lg me-1" />Add rung</button>}
+        {!readOnly && <button type="button" className="plc-addrung" onClick={() => { setSelected({ rung: rungs.length, path: null }); set([...rungs, newRung()]); }}><i className="bi bi-plus-lg me-1" />Add rung</button>}
       </div>
     </div>
   );

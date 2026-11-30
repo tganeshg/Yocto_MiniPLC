@@ -1,6 +1,7 @@
 import { useState } from "react";
 import Sidebar from "./Sidebar.jsx";
 import Topbar from "./Topbar.jsx";
+import ErrorBoundary from "./ErrorBoundary.jsx";
 
 /*
  * AppShell --- the persistent layout frame (sidebar + topbar + main).
@@ -16,7 +17,7 @@ export default function AppShell({ title, children }) {
     <div className={`mdcu-shell${navOpen ? " nav-open" : ""}`}>
       <Sidebar open={navOpen} onNavigate={() => setNavOpen(false)} />
       <Topbar title={title} onToggleNav={() => setNavOpen((v) => !v)} />
-      <main className="mdcu-main">{children}</main>
+      <main className="mdcu-main"><ErrorBoundary key={title}>{children}</ErrorBoundary></main>
       <div
         className="mdcu-backdrop"
         onClick={() => setNavOpen(false)}

@@ -55,7 +55,9 @@
 .plc-operand { display: flex; flex-direction: column; font-size: .7rem; color: var(--mdcu-text-muted); } .plc-operand input { width: 170px; } .plc-operand.flex-grow-1 input { width: 100%; }
 .plc-rungs { padding: .4rem .2rem 1.2rem; }
 .plc-rung { display: flex; border-left: 3px solid transparent; } .plc-rung.is-sel { border-left-color: var(--mdcu-primary); background: color-mix(in srgb, var(--mdcu-primary) 5%, transparent); } .plc-rung.is-err { border-left-color: var(--mdcu-danger); } .plc-rung.is-off .plc-svgwrap { opacity: .35; }
-.plc-rungno { width: 30px; flex: none; border: 0; background: none; color: var(--mdcu-text-muted); font-size: .78rem; } .plc-rungno:hover { color: var(--mdcu-primary); }
+.plc-rungside { width: 30px; flex: none; display: flex; flex-direction: column; }
+.plc-rungdel { border: 0; background: none; color: var(--mdcu-text-muted); font-size: .8rem; padding: .2rem 0 .35rem; opacity: 0; } .plc-rung:hover .plc-rungdel, .plc-rung.is-sel .plc-rungdel, .plc-rungdel:focus-visible { opacity: .8; } .plc-rung .plc-rungdel:hover { color: var(--mdcu-danger); opacity: 1; } @media (hover: none) { .plc-rungdel { opacity: .6; } }
+.plc-rungno { flex: 1; border: 0; background: none; color: var(--mdcu-text-muted); font-size: .78rem; } .plc-rungno:hover { color: var(--mdcu-primary); }
 .plc-rungbody { min-width: 0; flex: 1; } .plc-comment { font-size: .78rem; color: var(--mdcu-text-muted); padding: .3rem 0 0 36px; }
 .plc-svgwrap { overflow-x: auto; overflow-y: hidden; } .plc-svgwrap svg { display: block; }
 .plc-addrung { margin: .5rem 0 0 36px; border: 1px dashed var(--mdcu-border); background: none; color: var(--mdcu-text-muted); border-radius: 8px; font-size: .8rem; padding: .25rem .8rem; } .plc-addrung:hover { color: var(--mdcu-primary); border-color: var(--mdcu-primary); }
