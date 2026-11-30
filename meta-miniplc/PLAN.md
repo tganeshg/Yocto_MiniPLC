@@ -136,8 +136,12 @@ Built and tested on the Pi B+ on 2026-11-29:
 - Tests: host 270 + 49 (and 200,000 damaged images), PLC API 63/63, jitter all pass; earlier tests
   all pass on the new kernel.
 
-**Open:** 24-hour run; touch by hand: drag and drop, the HMI on the new kernel; PLC screen on the
-touchscreen (not decided); no login on the web interface.
+- **Touchscreen** (HMI r21): PLC tab and Overview show the PLC's real state, I/O, program and
+  timing from the tags (`plc_view.c`; they were fixed texts); display only. CPU LOAD is now CPU
+  use, not the load average. 3 min full load with the tab open: 0.26 ms late, 0 missed.
+
+**Open:** 24-hour run; touch by hand: drag and drop; PLC controls on the touchscreen (not
+decided); no login on the web interface.
 
 ---
 
