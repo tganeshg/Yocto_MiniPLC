@@ -90,4 +90,21 @@
 #define MDCU_SYS_MBM_ALIVE_SEC      (MDCU_RNG_SYS_BASE + 40U)
 #define MDCU_SYS_MBM_ALIVE_MAX_SEC  10U
 
+/* ---- PLC status (writer: plc-runtime), published as tags plc.* ---- */
+#define MDCU_SYS_PLC_STATE        (MDCU_RNG_SYS_BASE + 50U)   /* u16: 0 stop, 1 run, 2 fault */
+#define MDCU_SYS_PLC_RUNNING      (MDCU_RNG_SYS_BASE + 51U)   /* bool */
+#define MDCU_SYS_PLC_SCAN_US      (MDCU_RNG_SYS_BASE + 52U)   /* u32 */
+#define MDCU_SYS_PLC_SCAN_MAX_US  (MDCU_RNG_SYS_BASE + 54U)   /* u32 */
+#define MDCU_SYS_PLC_LATE_MAX_US  (MDCU_RNG_SYS_BASE + 56U)   /* u32 */
+#define MDCU_SYS_PLC_MISSED       (MDCU_RNG_SYS_BASE + 58U)   /* u32 */
+#define MDCU_SYS_PLC_MATH_ERRORS  (MDCU_RNG_SYS_BASE + 60U)   /* u32 */
+
+/* ---- local digital I/O (writer: plc-runtime), published as tags io.* ---- */
+#define MDCU_IO_DI                (MDCU_RNG_I_BASE + 0U)      /* 4 x bool, one register each */
+#define MDCU_IO_DO                (MDCU_RNG_I_BASE + 10U)     /* 4 x bool, as driven */
+
+/* ---- values of the PLC project's own tags (plc.*), 4 registers each ----
+ * Reserved at the end of R; protocol settings may not use it. */
+#define MDCU_PLC_TAG_BASE         48000U
+
 #endif /* MDCU_REGMAP_H */
