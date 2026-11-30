@@ -1,0 +1,39 @@
+From: meta-miniplc
+Subject: [PATCH] dmaengine: do not spin in dma_sync_wait on PREEMPT_RT
+
+vc4_dsi writes its registers by DMA and waits with dma_sync_wait(), also from
+its threaded interrupt handler. On PREEMPT_RT the DMA interrupt is a thread of
+the same priority, so it cannot run and report completion while the display
+thread spins. At HMI start this took the CPU for about 3 s, until real-time
+throttling broke it, and the touch panel and firmware mailbox timed out.
+
+Sleep between checks when that is allowed.
+
+Upstream-Status: Pending
+--- a/drivers/dma/dmaengine.c
++++ b/drivers/dma/dmaengine.c
+@@ -32,6 +32,7 @@
+ #define pr_fmt(fmt) KBUILD_MODNAME ": " fmt
+ 
+ #include <linux/platform_device.h>
++#include <linux/delay.h>
+ #include <linux/dma-mapping.h>
+ #include <linux/init.h>
+ #include <linux/module.h>
+@@ -531,7 +532,15 @@
+ 		}
+ 		if (status != DMA_IN_PROGRESS)
+ 			break;
+-		cpu_relax();
++		/*
++		 * PREEMPT_RT: completion is reported by the DMA driver's IRQ
++		 * thread, which cannot run while a thread of the same or a
++		 * higher real-time priority spins here.
++		 */
++		if (IS_ENABLED(CONFIG_PREEMPT_RT) && preemptible())
++			usleep_range(10, 50);
++		else
++			cpu_relax();
+ 	} while (1);
+ 
+ 	return status;
