@@ -1,3 +1,4 @@
+import { lazy, Suspense } from "react";
 import { Routes, Route } from "react-router-dom";
 import AppShell from "./layout/AppShell.jsx";
 import Overview from "./pages/Overview.jsx";
@@ -9,6 +10,9 @@ import Settings from "./pages/Settings.jsx";
 import Placeholder from "./pages/Placeholder.jsx";
 import { NAV_LEAVES } from "./layout/navModel.js";
 
+// The PLC editor is large: loaded only when its page is opened.
+const Plc = lazy(() => import("./pages/Plc.jsx"));
+
 // Implemented pages keyed by route --- everything else falls back to the
 // roadmap placeholder until its section is built.
 const PAGES = {
@@ -17,6 +21,7 @@ const PAGES = {
   "/protocols/dlms": <Dlms />,
   "/status": <Status />,
   "/tags": <Tags />,
+  "/plc": <Suspense fallback={<div className="text-secondary small">Loading…</div>}><Plc /></Suspense>,
   "/settings": <Settings />,
 };
 

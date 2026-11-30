@@ -104,4 +104,4 @@ export function enumText(t, enumStr) {
 export function slug(name) {
   return String(name || "").toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "");
 }
-export const deviceNameOk = (s) => typeof s === "string" && /^[a-z][a-z0-9_]{0,19}$/.test(s) && s !== "sys";
+export const deviceNameOk = (s) => typeof s === "string" && /^[a-z][a-z0-9_]{0,19}$/.test(s) && !["sys", "plc", "io"].includes(s);

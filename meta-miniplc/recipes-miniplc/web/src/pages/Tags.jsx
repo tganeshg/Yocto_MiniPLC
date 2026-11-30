@@ -10,7 +10,7 @@ import { Quality, TagValue } from "../components/Quality.jsx";
  * knows about a protocol.
  */
 
-const SOURCE = { dlms: "DLMS", modbus: "Modbus", sys: "System" };
+const SOURCE = { dlms: "DLMS", modbus: "Modbus", sys: "System", plc: "PLC", io: "I/O" };
 const QUALITIES = ["good", "stale", "bad", "waiting"];
 const TYPE = { bool: "Boolean", string: "String" };
 const typeText = (t) => (TYPE[t.type] || t.type.toUpperCase()) + (t.count > 1 ? ` [${t.count}]` : "");

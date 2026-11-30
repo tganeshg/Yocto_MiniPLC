@@ -1,0 +1,87 @@
+/* PLC page. Colours come from the theme tokens only. */
+.plc { display: flex; flex-direction: column; gap: .6rem; min-height: calc(100vh - var(--mdcu-topbar-h) - 3rem); }
+.plc .alert { margin: 0; }
+.plc-bar { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; padding: .5rem .75rem; background: var(--mdcu-surface); border: 1px solid var(--mdcu-border); border-radius: var(--mdcu-radius); }
+.plc-sep { width: 1px; height: 22px; background: var(--mdcu-border); }
+.plc-saved { font-size: .78rem; color: var(--mdcu-text-muted); min-width: 3.6rem; }
+.plc-saved.is-error, .plc-saved.is-conflict { color: var(--mdcu-danger); }
+.plc-check { border: 1px solid var(--mdcu-border); background: none; border-radius: 999px; padding: .12rem .65rem; font-size: .8rem; display: inline-flex; gap: .35rem; align-items: center; color: var(--mdcu-text); }
+.plc-check.is-ok { color: var(--mdcu-accent); } .plc-check.is-bad { color: var(--mdcu-danger); } .plc-check.is-warn { color: var(--mdcu-warning); }
+.plc-check .spinner-border { width: .8rem; height: .8rem; }
+.plc-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--mdcu-warning); margin-left: .4rem; }
+.plc-state { font-weight: 600; font-size: .82rem; display: inline-flex; align-items: center; gap: .35rem; white-space: nowrap; color: var(--mdcu-text-muted); }
+.plc-state .bi { font-size: .6rem; } .plc-state.is-run { color: var(--mdcu-accent); } .plc-state.is-fault, .plc-state.is-off { color: var(--mdcu-danger); }
+.plc-band { font-size: .82rem; padding: .3rem .75rem; border-radius: 8px; background: color-mix(in srgb, var(--mdcu-accent) 14%, transparent); }
+
+.plc-main { display: grid; grid-template-columns: 190px minmax(0, 1fr) auto; gap: .6rem; flex: 1; min-height: 520px; }
+.plc-side, .plc-centre, .plc-right { background: var(--mdcu-surface); border: 1px solid var(--mdcu-border); border-radius: var(--mdcu-radius); }
+.plc-side { padding: .6rem; display: flex; flex-direction: column; overflow: auto; }
+.plc-sidehead { display: flex; font-size: .74rem; font-weight: 600; color: var(--mdcu-text-muted); margin-bottom: .25rem; }
+.plc-sidehead .btn { font-size: .74rem; }
+.plc-unit { border-radius: 8px; } .plc-unit.is-active { background: var(--mdcu-surface-2); } .plc-unit.is-off .plc-unitname { opacity: .5; text-decoration: line-through; }
+.plc-unitname { border: 0; background: none; width: 100%; text-align: left; padding: .28rem .45rem; font-size: .85rem; color: var(--mdcu-text); display: flex; gap: .4rem; align-items: center; overflow-wrap: anywhere; }
+.plc-unittools { display: flex; gap: .1rem; padding: 0 .3rem .25rem; }
+.plc-unittools button { border: 0; background: none; color: var(--mdcu-text-muted); padding: 0 .28rem; font-size: .8rem; } .plc-unittools button:hover { color: var(--mdcu-primary); } .plc-unittools button:disabled { opacity: .3; }
+.plc-sidefoot { margin-top: auto; display: flex; flex-direction: column; align-items: flex-start; gap: .2rem; }
+.plc-right { width: 232px; padding: .7rem; overflow: auto; max-height: calc(100vh - var(--mdcu-topbar-h) - 7rem); }
+
+.plc-centre { display: flex; flex-direction: column; min-width: 0; overflow: hidden; }
+.plc-tabs { display: flex; border-bottom: 1px solid var(--mdcu-border); overflow-x: auto; }
+.plc-tabs button { border: 0; background: none; padding: .5rem .9rem; font-size: .85rem; color: var(--mdcu-text-muted); display: inline-flex; gap: .4rem; align-items: center; border-bottom: 2px solid transparent; white-space: nowrap; }
+.plc-tabs button.active { color: var(--mdcu-primary); border-bottom-color: var(--mdcu-primary); }
+.plc-body { flex: 1; min-height: 260px; display: flex; flex-direction: column; overflow: auto; max-height: calc(100vh - var(--mdcu-topbar-h) - 17.5rem); }
+.plc-pane { padding: 1rem; }
+.plc-st { flex: 1; min-height: 300px; overflow: auto; }
+.plc-empty { margin: auto; text-align: center; padding: 2.5rem 1rem; color: var(--mdcu-text-muted); } .plc-empty .bi-diagram-3 { font-size: 2.2rem; }
+
+.plc-problems { border-top: 1px solid var(--mdcu-border); background: var(--mdcu-surface); }
+.plc-probhead { display: flex; align-items: center; gap: .25rem; padding: .25rem .6rem; background: var(--mdcu-surface-2); overflow-x: auto; }
+.plc-probhead button { border: 0; background: none; font-size: .78rem; color: var(--mdcu-text-muted); padding: .1rem .5rem; border-radius: 6px; white-space: nowrap; } .plc-probhead button.active { background: var(--mdcu-surface); color: var(--mdcu-text); }
+.plc-problist { max-height: 112px; overflow: auto; }
+.plc-prob { display: flex; gap: .6rem; width: 100%; border: 0; background: none; text-align: left; padding: .18rem .6rem; font-size: .8rem; color: var(--mdcu-text); } .plc-prob:hover { background: var(--mdcu-surface-2); }
+.plc-prob.is-error .bi { color: var(--mdcu-danger); } .plc-prob.is-warning .bi { color: var(--mdcu-warning); } .plc-prob .font-monospace { color: var(--mdcu-text-muted); white-space: nowrap; }
+
+/* ---- ladder ---- */
+.plc-ladder { display: flex; flex-direction: column; min-height: 0; outline: none; }
+.plc-tools { border-bottom: 1px solid var(--mdcu-border); position: sticky; top: 0; background: var(--mdcu-surface); z-index: 3; }
+.plc-groups { display: flex; overflow-x: auto; padding: .3rem .5rem 0; }
+.plc-groups button { border: 0; background: none; font-size: .77rem; padding: .15rem .6rem; color: var(--mdcu-text-muted); border-radius: 6px 6px 0 0; white-space: nowrap; } .plc-groups button.active { color: var(--mdcu-primary); background: var(--mdcu-surface-2); }
+.plc-palette { display: flex; flex-wrap: wrap; align-items: center; gap: .25rem; padding: .35rem .5rem; background: var(--mdcu-surface-2); }
+.plc-tool { border: 1px solid var(--mdcu-border); background: var(--mdcu-surface); color: var(--mdcu-text); border-radius: 6px; padding: .12rem .5rem; font-size: .76rem; min-height: 28px; display: inline-flex; gap: .3rem; align-items: center; cursor: grab; }
+.plc-tool:hover { border-color: var(--mdcu-primary); color: var(--mdcu-primary); } .plc-tool:disabled { opacity: .4; cursor: default; }
+.plc-icon path { fill: none; stroke: currentColor; stroke-width: 1.8; } .plc-icon text { fill: currentColor; font-size: 10px; font-weight: 700; }
+.plc-inspector { display: flex; flex-wrap: wrap; align-items: flex-end; gap: .5rem; padding: .45rem .7rem; border-bottom: 1px solid var(--mdcu-border); min-height: 58px; }
+.plc-kind { font-weight: 600; font-size: .85rem; align-self: center; }
+.plc-operand { display: flex; flex-direction: column; font-size: .7rem; color: var(--mdcu-text-muted); } .plc-operand input { width: 170px; } .plc-operand.flex-grow-1 input { width: 100%; }
+.plc-rungs { padding: .4rem .2rem 1.2rem; }
+.plc-rung { display: flex; border-left: 3px solid transparent; } .plc-rung.is-sel { border-left-color: var(--mdcu-primary); background: color-mix(in srgb, var(--mdcu-primary) 5%, transparent); } .plc-rung.is-err { border-left-color: var(--mdcu-danger); } .plc-rung.is-off .plc-svgwrap { opacity: .35; }
+.plc-rungno { width: 30px; flex: none; border: 0; background: none; color: var(--mdcu-text-muted); font-size: .78rem; } .plc-rungno:hover { color: var(--mdcu-primary); }
+.plc-rungbody { min-width: 0; flex: 1; } .plc-comment { font-size: .78rem; color: var(--mdcu-text-muted); padding: .3rem 0 0 36px; }
+.plc-svgwrap { overflow-x: auto; overflow-y: hidden; } .plc-svgwrap svg { display: block; }
+.plc-addrung { margin: .5rem 0 0 36px; border: 1px dashed var(--mdcu-border); background: none; color: var(--mdcu-text-muted); border-radius: 8px; font-size: .8rem; padding: .25rem .8rem; } .plc-addrung:hover { color: var(--mdcu-primary); border-color: var(--mdcu-primary); }
+.plc-rail { stroke: var(--mdcu-text-muted); stroke-width: 2.5; } .plc-rail.is-on { stroke: var(--mdcu-accent); }
+.plc-wire { stroke: var(--mdcu-text-muted); stroke-width: 1.6; } .plc-wire.is-on { stroke: var(--mdcu-accent); stroke-width: 3; }
+.plc-sym { stroke: var(--mdcu-text); stroke-width: 2; fill: none; } .plc-sym.is-on { stroke: var(--mdcu-accent); stroke-width: 3; }
+.plc-mark { font-size: 12px; font-weight: 700; fill: var(--mdcu-text); }
+.plc-name { font-size: 12px; fill: var(--mdcu-text); font-family: var(--bs-font-monospace); } .plc-name.is-missing, .plc-arg.is-missing { fill: var(--mdcu-danger); }
+.plc-hit { fill: transparent; } .plc-el.is-sel .plc-hit { fill: color-mix(in srgb, var(--mdcu-primary) 14%, transparent); stroke: var(--mdcu-primary); } .plc-el.is-err .plc-hit { stroke: var(--mdcu-danger); stroke-dasharray: 4 3; }
+.plc-box { fill: var(--mdcu-surface); stroke: var(--mdcu-text-muted); stroke-width: 1.4; } .plc-box.is-on { stroke: var(--mdcu-accent); stroke-width: 2.5; } .plc-el.is-sel .plc-box { stroke: var(--mdcu-primary); stroke-width: 2.5; } .plc-el.is-err .plc-box { stroke: var(--mdcu-danger); stroke-dasharray: 4 3; }
+.plc-boxhead { fill: var(--mdcu-surface-2); } .plc-fn { font-size: 12px; font-weight: 700; fill: var(--mdcu-text); } .plc-port { font-size: 11px; fill: var(--mdcu-text-muted); } .plc-arg { font-size: 11px; fill: var(--mdcu-text); font-family: var(--bs-font-monospace); } .plc-arg-dim { fill: var(--mdcu-text-muted); }
+.plc-live { font-size: 11px; fill: var(--mdcu-text-muted); font-family: var(--bs-font-monospace); } .plc-live.is-on, tspan.plc-live { fill: var(--mdcu-accent); font-weight: 600; }
+.plc-grab { width: 100%; height: 100%; cursor: pointer; }
+.plc-drop rect { fill: transparent; } .plc-drop circle { fill: var(--mdcu-primary); opacity: 0; pointer-events: none; } .plc-drop { cursor: copy; } .plc-drop:hover circle { opacity: .55; } .plc-drop.is-armed circle { opacity: .4; } .plc-drop.is-over circle { opacity: 1; } .plc-drop.is-over rect { fill: color-mix(in srgb, var(--mdcu-primary) 18%, transparent); }
+
+/* ---- other tabs ---- */
+.plc-vars td { vertical-align: middle; } .plc-subtabs .nav-link { padding: .2rem .7rem; font-size: .82rem; }
+.plc-test { border: 1px solid var(--mdcu-border); border-radius: 10px; padding: .5rem .7rem; margin-bottom: .6rem; } .plc-steps { padding: .6rem 0 .2rem 1.4rem; }
+.plc-step { display: flex; flex-wrap: wrap; gap: 1rem; align-items: flex-start; border-left: 3px solid var(--mdcu-border); padding: .3rem .6rem; margin-bottom: .6rem; } .plc-step.is-bad { border-left-color: var(--mdcu-danger); background: color-mix(in srgb, var(--mdcu-danger) 7%, transparent); }
+.plc-stepno { font-weight: 700; color: var(--mdcu-text-muted); } .plc-pairs { min-width: 130px; } .plc-pairs input { min-width: 70px; }
+.plc-strip { margin-bottom: .6rem; } .plc-striphead { display: flex; gap: .8rem; align-items: baseline; font-size: .82rem; } .plc-stripsvg { width: 100%; height: 54px; background: var(--mdcu-surface-2); border-radius: 6px; display: block; } .plc-stripgrid { stroke: var(--mdcu-border); } .plc-stripline { fill: none; stroke: var(--mdcu-primary); stroke-width: 1.8; }
+.plc-stats { display: grid; grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); gap: .6rem; } .plc-stat { background: var(--mdcu-surface-2); border-radius: 10px; padding: .55rem .75rem; } .plc-statlabel { font-size: .74rem; color: var(--mdcu-text-muted); } .plc-statvalue { font-weight: 600; font-variant-numeric: tabular-nums; } .plc-stat.is-warn .plc-statvalue { color: var(--mdcu-warning); }
+.plc-histrow { display: grid; grid-template-columns: 62px 1fr 80px; gap: .6rem; align-items: center; font-size: .78rem; } .plc-histrow div { background: var(--mdcu-surface-2); border-radius: 4px; height: 12px; overflow: hidden; } .plc-histrow i { display: block; height: 100%; background: var(--mdcu-accent); } .plc-histrow i.is-bad { background: var(--mdcu-danger); } .plc-histrow b { font-weight: 500; font-variant-numeric: tabular-nums; }
+.plc-iohead { font-size: .72rem; font-weight: 600; color: var(--mdcu-text-muted); margin: .6rem 0 .15rem; } .plc-io { display: flex; align-items: center; gap: .4rem; font-size: .8rem; padding: .14rem 0; border-bottom: 1px solid var(--mdcu-border); min-height: 30px; } .plc-ioname { font-family: var(--bs-font-monospace); flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .plc-io b { font-weight: 600; font-variant-numeric: tabular-nums; } .plc-io b.is-on { color: var(--mdcu-accent); }
+.plc-num { width: 84px; } .plc-ok { padding: 0 .4rem; font-size: .7rem; }
+
+@media (max-width: 1199.98px) { .plc-main { grid-template-columns: 170px minmax(0, 1fr); } .plc-right { grid-column: 1 / -1; width: auto; max-height: none; } }
+@media (max-width: 767.98px) { .plc-main { grid-template-columns: minmax(0, 1fr); } .plc-body { max-height: none; } .plc-sidefoot { flex-direction: row; gap: 1rem; } .plc-tabs button span { display: none; } .plc-tabs button { padding: .5rem .7rem; } .plc-operand, .plc-operand input { width: 100%; } }
+.plc-vars input.font-monospace { min-width: 104px; } .plc-vars select { min-width: 92px; } .plc-vars td:nth-child(2) select { min-width: 88px; }
