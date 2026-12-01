@@ -18,6 +18,7 @@
 #include "modbus_view.h"
 #include "dlms_view.h"
 #include "plc_view.h"
+#include "plc_ctl.h"
 #include "lvgl/lvgl.h"
 
 /*********************

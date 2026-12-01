@@ -62,6 +62,7 @@ static bool theme_dark = true;
 
 #define VIEW_UPDATE_SEC 1
 #define PLC_UPDATE_MS   200
+#define PLC_MODE_CLOSE_MS 30000   /* the mode dialog closes by itself when untouched */
 
 /* Device identity — placeholders until wired to firmware/API. */
 #define DEV_MODEL   "FXD-iX-R1"
@@ -126,6 +127,9 @@ static lv_obj_t *ov_net_led  = NULL;   /* LAN link status LED */
 /* PLC tiles */
 static tile_t plc_state, plc_cycle, plc_inputs, plc_outputs, plc_program, plc_runtime;
 
+/* PLC mode dialog (tap on the PLC STATE tile); all NULL while closed */
+static lv_obj_t *pm_root, *pm_now, *pm_run, *pm_run_lbl, *pm_stop, *pm_stop_lbl, *pm_msg;
+
 /* Protocols (Modbus) tiles */
 static tile_t pr_status, pr_target, pr_success, pr_errors, pr_regs, pr_settings;
 
@@ -186,6 +190,7 @@ static void about_create(lv_obj_t *parent);
 
 static void overview_update(void);
 static void plc_update(void);
+static void plc_mode_open_cb(lv_event_t *e);
 static void protocols_update(void);
 
 static void tabview_event_cb(lv_event_t *e);
@@ -915,13 +920,20 @@ static void plc_create(lv_obj_t *parent)
     lv_obj_set_style_pad_all(parent, 0, 0);
     lv_obj_set_style_bg_color(parent, COL_BG_SCREEN, 0);
 
-    /* Filled by plc_update(). Programs are written and started on the web UI. */
+    /* Filled by plc_update(). Programs are written on the web UI; a tap on the state
+     * selects run or stop. */
     plc_state   = create_tile(parent, 0, 0, "PLC STATE",  "--", "");
     plc_cycle   = create_tile(parent, 1, 0, "CYCLE TIME", "--", "");
     plc_inputs  = create_tile(parent, 2, 0, "INPUTS",     "--", "");
     plc_outputs = create_tile(parent, 0, 1, "OUTPUTS",    "--", "");
     plc_program = create_tile(parent, 1, 1, "PROGRAM",    "--", "");
     plc_runtime = create_tile(parent, 2, 1, "TIMING",     "--", "");
+
+    lv_obj_add_flag(plc_state.root, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_clear_flag(plc_state.led, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_style_border_color(plc_state.root, COL_ACCENT, 0);
+    lv_obj_set_style_bg_color(plc_state.root, COL_TILE_PRESSED, LV_STATE_PRESSED);
+    lv_obj_add_event_cb(plc_state.root, plc_mode_open_cb, LV_EVENT_CLICKED, NULL);
     plc_update();
 }
 
@@ -1260,6 +1272,162 @@ static void plc_io_tile(tile_t *t, const plc_view_t *p, uint8_t bits, const char
     show_tile(t, val, sub, on ? COL_LED_GREEN : COL_LED_OFF);
 }
 
+/* ---- mode dialog: run, stop (idle), reset after a fault ---- */
+
+static void plc_mode_close(void)
+{
+    if (!pm_root) return;
+    lv_obj_delete_async(pm_root);
+    pm_root = pm_now = pm_run = pm_run_lbl = pm_stop = pm_stop_lbl = pm_msg = NULL;
+}
+
+static void plc_mode_close_cb(lv_event_t *e)
+{
+    (void)e;
+    plc_mode_close();
+}
+
+static void set_label(lv_obj_t *l, const char *txt)
+{
+    if (strcmp(lv_label_get_text(l), txt) != 0) lv_label_set_text(l, txt);
+}
+
+static void set_enabled(lv_obj_t *btn, bool on)
+{
+    if (on != lv_obj_has_state(btn, LV_STATE_DISABLED)) return;
+    lv_obj_set_state(btn, LV_STATE_DISABLED, !on);
+    lv_obj_set_style_text_color(lv_obj_get_child(btn, 0), on ? lv_color_white() : COL_TEXT_MUTED, 0);
+}
+
+static void plc_mode_msg(const char *txt, lv_color_t col)
+{
+    set_label(pm_msg, txt);
+    lv_obj_set_style_text_color(pm_msg, col, 0);
+}
+
+static void plc_mode_cmd_cb(lv_event_t *e)
+{
+    plc_view_t p;
+    bool run = lv_event_get_target(e) == pm_run;
+    if (!pm_root) return;
+    /* what the PLC does now decides, not what was drawn */
+    pv_get(&p);
+    const char *cmd = run ? "run" : p.alive && p.state == 2 ? "reset" : "stop";
+    if (pc_send(cmd) != 0) return;
+    plc_mode_msg(run ? "Starting..." : cmd[0] == 'r' ? "Resetting..." : "Stopping...", COL_TEXT_MUTED);
+    set_enabled(pm_run, false);
+    set_enabled(pm_stop, false);
+}
+
+/* Called with every refresh of the PLC page. */
+static void plc_mode_update(const plc_view_t *p)
+{
+    char msg[120] = "", buf[128];
+    pc_state_t s = pc_poll(msg, sizeof(msg));
+    bool busy = s == PC_BUSY;
+    if (!pm_root) return;
+    if (s == PC_OK) { plc_mode_close(); return; }
+    if (s == PC_ERROR) {
+        snprintf(buf, sizeof(buf), "Not done: %.100s", msg);
+        plc_mode_msg(buf, COL_LED_RED);
+    }
+    if (!busy && lv_display_get_inactive_time(NULL) > PLC_MODE_CLOSE_MS) { plc_mode_close(); return; }
+
+    const char *st = !p->alive ? "Not running" : p->state == 1 ? "Running" : p->state == 2 ? "Fault" : "Stopped";
+    if (p->programs == 1) snprintf(buf, sizeof(buf), "Now: %s   Program: %s, version %u", st, p->program, p->version);
+    else if (p->programs) snprintf(buf, sizeof(buf), "Now: %s   Program: %d programs, version %u", st, p->programs, p->version);
+    else                  snprintf(buf, sizeof(buf), "Now: %s   No program applied", st);
+    set_label(pm_now, buf);
+    set_label(pm_run_lbl,  p->alive && p->state == 1 ? LV_SYMBOL_OK "  RUN" : LV_SYMBOL_PLAY "  RUN");
+    set_label(pm_stop_lbl, !p->alive ? LV_SYMBOL_STOP "  STOP (idle)" :
+                           p->state == 2 ? LV_SYMBOL_REFRESH "  RESET FAULT" :
+                           p->state == 0 ? LV_SYMBOL_OK "  STOP (idle)" : LV_SYMBOL_STOP "  STOP (idle)");
+    set_enabled(pm_run,  !busy && p->alive && p->state == 0 && p->programs > 0);
+    set_enabled(pm_stop, !busy && p->alive && p->state != 0);
+}
+
+static lv_obj_t *plc_mode_button(lv_obj_t *parent, int32_t x, lv_color_t col, lv_obj_t **lbl)
+{
+    lv_obj_t *b = lv_button_create(parent);
+    lv_obj_set_size(b, 236, 84);
+    lv_obj_set_pos(b, x, 84);
+    lv_obj_set_style_bg_color(b, col, 0);
+    lv_obj_set_style_bg_opa(b, LV_OPA_40, LV_STATE_DISABLED);
+    lv_obj_set_style_shadow_width(b, 0, 0);
+    lv_obj_add_event_cb(b, plc_mode_cmd_cb, LV_EVENT_CLICKED, NULL);
+    *lbl = lv_label_create(b);
+    lv_obj_set_style_text_font(*lbl, font_large, 0);
+    lv_obj_set_style_text_color(*lbl, lv_color_white(), 0);
+    lv_label_set_text(*lbl, "");
+    lv_obj_center(*lbl);
+    return b;
+}
+
+static void plc_mode_open_cb(lv_event_t *e)
+{
+    (void)e;
+    if (pm_root) return;
+
+    /* dimmed screen: nothing else can be touched meanwhile */
+    pm_root = lv_obj_create(lv_layer_top());
+    lv_obj_remove_style_all(pm_root);
+    lv_obj_set_size(pm_root, LV_HOR_RES, LV_VER_RES);
+    lv_obj_set_style_bg_color(pm_root, lv_color_black(), 0);
+    lv_obj_set_style_bg_opa(pm_root, LV_OPA_60, 0);
+    lv_obj_add_flag(pm_root, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_clear_flag(pm_root, LV_OBJ_FLAG_SCROLLABLE);
+
+    lv_obj_t *box = lv_obj_create(pm_root);
+    lv_obj_remove_style_all(box);
+    lv_obj_add_style(box, &style_tile, 0);
+    lv_obj_set_style_text_font(box, font_normal, 0);
+    lv_obj_set_style_pad_all(box, 20, 0);
+    lv_obj_set_size(box, 540, 330);
+    lv_obj_center(box);
+    lv_obj_clear_flag(box, LV_OBJ_FLAG_SCROLLABLE);
+
+    lv_obj_t *t = lv_label_create(box);
+    lv_obj_set_style_text_font(t, font_large, 0);
+    lv_label_set_text(t, "PLC mode");
+    lv_obj_set_pos(t, 0, 0);
+
+    pm_now = lv_label_create(box);
+    lv_label_set_long_mode(pm_now, LV_LABEL_LONG_DOT);
+    lv_obj_set_size(pm_now, 498, 22);
+    lv_obj_set_style_text_color(pm_now, COL_TEXT_MUTED, 0);
+    lv_label_set_text(pm_now, "");
+    lv_obj_set_pos(pm_now, 0, 42);
+
+    pm_run  = plc_mode_button(box, 0,   lv_color_hex(0x2e8b3d), &pm_run_lbl);
+    pm_stop = plc_mode_button(box, 262, lv_color_hex(0xb5402f), &pm_stop_lbl);
+
+    t = lv_label_create(box);
+    lv_label_set_long_mode(t, LV_LABEL_LONG_WRAP);
+    lv_obj_set_width(t, 498);
+    lv_obj_set_style_text_color(t, COL_TEXT_MUTED, 0);
+    lv_label_set_text(t, "RUN executes the program and drives the outputs.\nSTOP puts the outputs in their safe state.");
+    lv_obj_set_pos(t, 0, 180);
+
+    pm_msg = lv_label_create(box);
+    lv_label_set_long_mode(pm_msg, LV_LABEL_LONG_DOT);
+    lv_obj_set_size(pm_msg, 370, 22);
+    lv_label_set_text(pm_msg, "");
+    lv_obj_align(pm_msg, LV_ALIGN_BOTTOM_LEFT, 0, -10);
+
+    lv_obj_t *c = lv_button_create(box);
+    lv_obj_set_size(c, 116, 44);
+    lv_obj_align(c, LV_ALIGN_BOTTOM_RIGHT, 0, 0);
+    lv_obj_set_style_bg_color(c, COL_TILE_BORDER, 0);
+    lv_obj_set_style_shadow_width(c, 0, 0);
+    lv_obj_add_event_cb(c, plc_mode_close_cb, LV_EVENT_CLICKED, NULL);
+    lv_obj_t *cl = lv_label_create(c);
+    lv_obj_set_style_text_color(cl, COL_TEXT, 0);
+    lv_label_set_text(cl, "Close");
+    lv_obj_center(cl);
+
+    plc_update();
+}
+
 static void plc_update(void)
 {
     plc_view_t p;
@@ -1267,9 +1435,10 @@ static void plc_update(void)
     pv_get(&p);
 
     if (!p.alive)          show_tile(&plc_state, "Not running", "no data from plc-runtime", COL_LED_RED);
-    else if (p.state == 1) show_tile(&plc_state, "Running", "program is executing", COL_LED_GREEN);
-    else if (p.state == 2) show_tile(&plc_state, "Fault", "outputs safe, see web UI", COL_LED_RED);
-    else                   show_tile(&plc_state, "Stopped", "start it on the web UI", COL_LED_OFF);
+    else if (p.state == 1) show_tile(&plc_state, "Running", "tap to change mode", COL_LED_GREEN);
+    else if (p.state == 2) show_tile(&plc_state, "Fault", "outputs safe, tap to reset", COL_LED_RED);
+    else                   show_tile(&plc_state, "Stopped", "idle, tap to change mode", COL_LED_OFF);
+    plc_mode_update(&p);
 
     if (p.alive) {
         if (p.programs) snprintf(val, sizeof(val), "%u ms", p.cycle_ms);

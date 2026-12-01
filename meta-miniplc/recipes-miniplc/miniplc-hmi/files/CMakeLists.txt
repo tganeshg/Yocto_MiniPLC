@@ -23,7 +23,8 @@ pkg_check_modules(JSONC REQUIRED json-c)
 # Modbus and DLMS/COSEM are polled by separate processes (modbus-poller and
 # dlms-poller; the latter owns the Gurux/GPL link). The HMI only shows them:
 # *_view reads the config file + the register pool, *_config.c is the shared
-# JSON parser. plc_view reads the PLC's tags and the applied project.
+# JSON parser. plc_view reads the PLC's tags and the applied project; plc_ctl sends
+# run, stop and reset to plc-runtime.
 add_executable(miniplc-hmi
     main.c
     menu.c
@@ -31,6 +32,7 @@ add_executable(miniplc-hmi
     modbus_config.c
     dlms_view.c
     plc_view.c
+    plc_ctl.c
     dlms_config.c
     flexidon_logo.c
 )

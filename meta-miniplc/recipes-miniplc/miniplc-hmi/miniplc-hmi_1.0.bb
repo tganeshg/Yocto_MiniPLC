@@ -1,5 +1,5 @@
 SUMMARY = "MiniPLC LVGL local HMI (framebuffer)"
-PR = "r21"
+PR = "r22"
 LICENSE = "MIT"
 LIC_FILES_CHKSUM = "file://${COMMON_LICENSE_DIR}/MIT;md5=0835ade698e0bcf8506ecda2f7b4f302"
 
@@ -21,6 +21,8 @@ SRC_URI = "file://CMakeLists.txt \
            file://dlms_view.h \
            file://plc_view.c \
            file://plc_view.h \
+           file://plc_ctl.c \
+           file://plc_ctl.h \
            file://dlms_config.c \
            file://dlms_config.h \
            file://dlms_origin.h \
