@@ -189,7 +189,7 @@ Browser (:80) → nginx → /api/*  → plc-firmware (civetweb :5080)
 
 Touchscreen (miniplc-hmi, LVGL, DRM-first display init)
   └─ menu.c tabs: Overview / PLC / Protocols (Modbus) / DLMS / IoT / Settings / About
-       Modbus, DLMS and PLC are only shown (modbus_view, dlms_view, plc_view)
+       Modbus, DLMS and PLC are only shown (modbus_view, dlms_view, plc_view); PLC run/stop/reset: plc_ctl
        (config file + pool), never by linking the poller
 
 plc-runtime (own process, real-time) GPIO + program scan; pool only through its exchange thread

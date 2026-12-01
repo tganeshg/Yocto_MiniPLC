@@ -5,7 +5,7 @@
 | Status | **APPROVED 2026-11-29**, all eight recommendations in §11 accepted. Steps 0 to 7 built and tested on the Pi B+ the same day; step 8 (24-hour run, image) open. What turned out differently: §12 |
 | Builds on | Design 01 (tags), all six steps done, `main` at `d3ccb74` |
 | Reference | `studio.rungs.dev` 1.9.0, reviewed hands-on. Ideas only: no code, artwork, examples or texts are copied |
-| Not in scope | PLC controls on the touchscreen (decided later) |
+| Not in scope | Programming on the touchscreen |
 
 ## 1. Goal
 
@@ -327,7 +327,7 @@ Bottom: errors, warnings, info, tests; clicking one jumps to its place.
 | `libmdcu-pool` | None expected to the layout. Used only by the exchange thread |
 | Kernel | Real-time patch, two small patches of ours, config fragment |
 | nginx | gzip, cache headers |
-| HMI | PLC tab and Overview show `plc.*` and `io.*` tags, display only (done 2026-11-30) |
+| HMI | PLC tab and Overview show `plc.*` and `io.*` tags (2026-11-30); run, stop and reset from the PLC tab (2026-12-01) |
 
 | REST | Purpose |
 |---|---|

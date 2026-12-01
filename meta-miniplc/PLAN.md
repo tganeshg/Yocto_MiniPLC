@@ -137,11 +137,14 @@ Built and tested on the Pi B+ on 2026-11-29:
   all pass on the new kernel.
 
 - **Touchscreen** (HMI r21): PLC tab and Overview show the PLC's real state, I/O, program and
-  timing from the tags (`plc_view.c`; they were fixed texts); display only. CPU LOAD is now CPU
+  timing from the tags (`plc_view.c`; they were fixed texts). CPU LOAD is now CPU
   use, not the load average. 3 min full load with the tab open: 0.26 ms late, 0 missed.
 
-**Open:** 24-hour run; touch by hand: drag and drop; PLC controls on the touchscreen (not
-decided); no login on the web interface.
+- **PLC mode on the touchscreen** (HMI r22): a tap on PLC STATE opens RUN / STOP (idle), and
+  RESET FAULT after a fault. `plc_ctl.c` talks to plc-runtime's socket from a thread of its own.
+
+**Open:** 24-hour run; touch by hand: drag and drop; no login on the web interface and no PIN
+for the PLC mode on the touchscreen.
 
 ---
 
