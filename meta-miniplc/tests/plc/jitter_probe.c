@@ -78,6 +78,9 @@ int main(int argc, char **argv)
             due += cycle;
         }
     }
+    /* sorting takes up to 30 ms: not at the priority of the PLC */
+    struct sched_param normal = {.sched_priority = 0};
+    sched_setscheduler(0, SCHED_OTHER, &normal);
     double avg = (double)(last - first) / 1000.0 / (double)(n - 1 + missed);
     qsort(late, (size_t)n, sizeof *late, cmp);
     qsort(exec, (size_t)n, sizeof *exec, cmp);
