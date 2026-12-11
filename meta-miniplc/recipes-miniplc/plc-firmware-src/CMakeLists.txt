@@ -20,6 +20,7 @@ add_executable(plc_firmware
     api/rest_api.c
     api/rest_tags.c
     api/rest_plc.c
+    api/rest_net.c
     plc_shm.c
     config/device_config.c
     core/ntp_watch.c
