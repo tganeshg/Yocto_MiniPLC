@@ -116,8 +116,20 @@ def pool(cmd):
     tool.stdin.write(cmd + "\n")
     tool.stdin.flush()
     r = tool.stdout.readline().strip()
-    if r != "ok":
+    if not r.startswith("ok"):
         raise RuntimeError(f"pool_tool {cmd}: {r}")
+    return r[3:].split()
+
+
+SYS_MQT = 62          # MDCU_SYS_MQT_FLAGS, see mdcu_regmap.h
+
+
+def mqt_regs():
+    """FLAGS, CONNECTED, LAST_ERR, RULES, ALIVE, SENT, BUFFERED, DROPPED, LAST_OK, LAST_FIRE"""
+    w = list(map(int, pool(f"get {SYS_MQT} 16")))
+    u32 = lambda i: w[i] | w[i + 1] << 16
+    return {"flags": w[0], "connected": w[1], "err": w[2], "rules": w[3], "alive": u32(4), "sent": u32(6),
+            "buffered": w[8], "dropped": u32(10), "last_ok": u32(12), "last_fire": u32(14)}
 
 
 pool("set io.di1 0")
@@ -157,7 +169,8 @@ with open(cfgfile, "w") as f:
 log = open(os.path.join(WORK, "publisher.log"), "w")
 env = dict(os.environ, ASAN_OPTIONS="detect_leaks=1:abort_on_error=0", UBSAN_OPTIONS="print_stacktrace=1")
 i0 = mark()
-pub = subprocess.Popen([PUB, "--config", cfgfile], stderr=log, stdout=log, env=env)
+STATUS = os.path.join(WORK, "mqtt-status.json")
+pub = subprocess.Popen([PUB, "--config", cfgfile, "--status", STATUS], stderr=log, stdout=log, env=env)
 
 print("== connect, status, meta")
 st = wait_for(i0, BASE + "/status", lambda p: p.get("online") is True)
@@ -173,6 +186,20 @@ if meta:
     check(full.get("energy") == BASE + "/data/energy" and full.get("back") == BASE + "/alarms/back",
           "meta: full topics", full)
     check("password" not in json.dumps(meta[3]), "meta: no password")
+
+print("== status in the pool and the status file")
+time.sleep(1.5)
+r = mqt_regs()
+check(r["flags"] == 3 and r["connected"] == 1 and r["err"] == 0 and r["rules"] == 6, "flags enabled+connected, 6 rules", r)
+check(abs(r["alive"] - time.clock_gettime(time.CLOCK_MONOTONIC)) < 3, "alive is recent", r["alive"])
+check(abs(r["last_fire"] - time.time()) < 3, "last fired: now", r["last_fire"])
+check(pool("tag mqtt.connected") == ["1", "good"], "tag mqtt.connected: 1, good")
+st = json.load(open(STATUS))
+check(st["state"] == "connected" and st["broker"] == f"127.0.0.1:{PORT}" and st["clientId"] == "fxtest"
+      and st["capacity"] == 1024, "status file: state, broker, client id", {k: st.get(k) for k in ("state", "broker", "clientId")})
+check([x["name"] for x in st["rules"]] == ["energy", "door", "regbit", "level", "back", "floatbit"]
+      and next(x for x in st["rules"] if x["name"] == "back")["fired"] == 1, "status file: rules with counts",
+      [(x["name"], x["fired"]) for x in st["rules"]])
 
 print("== enter_range at start")
 back = wait_for(i0, BASE + "/alarms/back", timeout=3)
@@ -318,6 +345,17 @@ m = wait_for(i, BASE + "/data/energy", lambda p: "meter1.current" in p["values"]
 check(m and m[3]["values"]["meter1.current"] == {"v": None, "q": "waiting"}, "group picks up the new tag (never written)",
       m and m[3]["values"].get("meter1.current"))
 
+print("== counters")
+time.sleep(1)
+r = mqt_regs()
+st = json.load(open(STATUS))
+check(r["sent"] >= 20 and abs(r["sent"] - st["sent"]) <= 3 and r["buffered"] == 0 and r["dropped"] == 0,
+      "pool: sent counts up, nothing buffered or dropped", r)
+check(pool("tag mqtt.sent")[1] == "good" and float(pool("tag mqtt.sent")[0]) >= 20, "tag mqtt.sent", pool("tag mqtt.sent"))
+check(abs(r["last_ok"] - time.time()) < 3, "last acknowledged: now")
+door = next(x for x in st["rules"] if x["name"] == "door")
+check(door["fired"] >= 4 and door["suppressed"] >= 3 and door["lastFiredMs"], "status file: fired and suppressed per rule", door)
+
 print("== crashed worker")
 kids = subprocess.run(["pgrep", "-P", str(pub.pid)], capture_output=True, text=True).stdout.split()
 check(len(kids) == 1, "one worker under the supervisor", kids)
@@ -345,6 +383,20 @@ check(off is not None, "publishes offline itself")
 late = subprocess.run([SUB, "-h", "127.0.0.1", "-p", str(PORT), "-t", BASE + "/status", "-C", "1", "-W", "2"],
                       capture_output=True, text=True).stdout.strip()
 check(late == '{"online":false}', "a new subscriber sees offline (retained)", late)
+r = mqt_regs()
+check(r["alive"] == 0 and r["flags"] == 0 and not os.path.exists(STATUS), "stopped: alive 0, flags 0, no status file", r)
+
+print("== MQTT off")
+with open(cfgfile, "w") as f:
+    json.dump({"enabled": False}, f)
+p = subprocess.Popen([PUB, "--config", cfgfile, "--status", STATUS], stderr=subprocess.DEVNULL)
+time.sleep(1.5)
+r = mqt_regs()
+st = json.load(open(STATUS)) if os.path.exists(STATUS) else {}
+check(r["flags"] == 0 and r["alive"] > 0 and st.get("state") == "off", "off: alive, flags 0, state off", (r, st))
+check(pool("tag mqtt.connected") == ["0", "good"], "tag mqtt.connected: 0, good")
+p.terminate()
+p.wait(8)
 
 log.close()
 text = open(os.path.join(WORK, "publisher.log")).read()

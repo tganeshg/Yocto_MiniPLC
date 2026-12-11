@@ -99,6 +99,35 @@
 #define MDCU_SYS_PLC_MISSED       (MDCU_RNG_SYS_BASE + 58U)   /* u32 */
 #define MDCU_SYS_PLC_MATH_ERRORS  (MDCU_RNG_SYS_BASE + 60U)   /* u32 */
 
+/* ---- MQTT publisher status (writer: mqtt-publisher; design 03 §7.4) ----
+ * Only valid while MDCU_SYS_MQT_ALIVE_SEC is recent (same rules as the DLMS one).
+ * CONNECTED, SENT, BUFFERED and DROPPED are also the tags mqtt.connected,
+ * mqtt.sent, mqtt.buffered and mqtt.dropped. */
+#define MDCU_SYS_MQT_FLAGS        (MDCU_RNG_SYS_BASE + 62U)   /* u16, MDCU_SYS_MQT_FLAG_* */
+#define MDCU_SYS_MQT_FLAG_ENABLED    0x0001U
+#define MDCU_SYS_MQT_FLAG_CONNECTED  0x0002U
+#define MDCU_SYS_MQT_FLAG_NO_CLOCK   0x0004U   /* clock not set: messages carry ts null */
+#define MDCU_SYS_MQT_CONNECTED    (MDCU_RNG_SYS_BASE + 63U)   /* bool */
+#define MDCU_SYS_MQT_LAST_ERR     (MDCU_RNG_SYS_BASE + 64U)   /* u16, MDCU_MQT_ERR_* */
+#define MDCU_SYS_MQT_RULES        (MDCU_RNG_SYS_BASE + 65U)   /* u16, rules switched on */
+#define MDCU_SYS_MQT_ALIVE_SEC    (MDCU_RNG_SYS_BASE + 66U)   /* u32, CLOCK_MONOTONIC s, 0 = stopped */
+#define MDCU_SYS_MQT_ALIVE_MAX_SEC  10U
+#define MDCU_SYS_MQT_SENT         (MDCU_RNG_SYS_BASE + 68U)   /* u32, acknowledged data messages */
+#define MDCU_SYS_MQT_BUFFERED     (MDCU_RNG_SYS_BASE + 70U)   /* u16, waiting, of 1024 */
+#define MDCU_SYS_MQT_DROPPED      (MDCU_RNG_SYS_BASE + 72U)   /* u32, lost because the buffer was full */
+#define MDCU_SYS_MQT_LAST_OK_SEC  (MDCU_RNG_SYS_BASE + 74U)   /* u32, epoch of the last acknowledged message */
+#define MDCU_SYS_MQT_LAST_FIRE_SEC (MDCU_RNG_SYS_BASE + 76U)  /* u32, epoch a rule last fired */
+/* MDCU_SYS_MQT_LAST_ERR: why the last connect failed or the link dropped */
+#define MDCU_MQT_ERR_NONE      0U
+#define MDCU_MQT_ERR_DNS       1U
+#define MDCU_MQT_ERR_REFUSED   2U
+#define MDCU_MQT_ERR_AUTH      3U
+#define MDCU_MQT_ERR_TLS       4U
+#define MDCU_MQT_ERR_TIMEOUT   5U
+#define MDCU_MQT_ERR_LOST      6U
+#define MDCU_MQT_ERR_PROTOCOL  7U
+#define MDCU_MQT_ERR_OTHER     8U
+
 /* ---- local digital I/O (writer: plc-runtime), published as tags io.* ---- */
 #define MDCU_IO_DI                (MDCU_RNG_I_BASE + 0U)      /* 4 x bool, one register each */
 #define MDCU_IO_DO                (MDCU_RNG_I_BASE + 10U)     /* 4 x bool, as driven */

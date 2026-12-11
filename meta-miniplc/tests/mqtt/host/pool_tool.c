@@ -4,8 +4,11 @@
  *   fail <id> <reason>   bad (1 = no-connection)
  *   reg <addr> <word>... raw registers
  *   more                 republish the table with one more tag (meter1.current)
+ *   get <addr> <n>       "ok" and n raw registers
+ *   tag <id>             "ok <value> <quality>"
  * Answers "ok" or "error ..." per line. */
 #include <mdcu_pool.h>
+#include <mdcu_regmap.h>
 #include <mdcu_tag.h>
 
 #include <errno.h>
@@ -13,7 +16,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-static mdcu_tag_desc_t T[16];
+static mdcu_tag_desc_t T[24];
 static uint32_t n;
 
 static void add(const char *id, mdcu_tag_type_t type, uint32_t addr, const char *unit, double scale,
@@ -53,6 +56,10 @@ int main(void)
     add("modbus1.status", MDCU_TT_U16, 6011, "", 1, 60000, 1, 0, "modbus");
     add("modbus1.temp", MDCU_TT_F32, 6012, "C", 1, 60000, 1, 0, "modbus");
     add("plc.arr", MDCU_TT_U16, 6030, "", 1, 60000, 3, 0, "plc");
+    add("mqtt.connected", MDCU_TT_BOOL, MDCU_SYS_MQT_CONNECTED, "", 1, 5000, 1, 0, "mqtt");
+    add("mqtt.sent", MDCU_TT_U32, MDCU_SYS_MQT_SENT, "", 1, 5000, 1, 0, "mqtt");
+    add("mqtt.buffered", MDCU_TT_U16, MDCU_SYS_MQT_BUFFERED, "", 1, 5000, 1, 0, "mqtt");
+    add("mqtt.dropped", MDCU_TT_U32, MDCU_SYS_MQT_DROPPED, "", 1, 5000, 1, 0, "mqtt");
     if (publish()) return 1;
     printf("ok ready\n");
 
@@ -69,6 +76,22 @@ int main(void)
         uint16_t w[64];
         uint32_t k = 0;
         id = strtok(NULL, " \n");
+        if (!strcmp(tok, "get") && id) {
+            char *a = strtok(NULL, " \n");
+            uint32_t cnt = a ? (uint32_t)atoi(a) : 1;
+            if (cnt > 64 || mdcu_read_block((uint32_t)strtoul(id, NULL, 0), w, cnt) != 0) { printf("error get\n"); continue; }
+            printf("ok");
+            for (uint32_t i = 0; i < cnt; i++) printf(" %u", w[i]);
+            printf("\n");
+            continue;
+        }
+        if (!strcmp(tok, "tag") && id) {
+            mdcu_tag_ref_t r;
+            mdcu_tag_val_t v;
+            if (mdcu_tag_find(id, &r) != 0 || mdcu_tag_read(&r, 0, &v) != 0) { printf("error tag\n"); continue; }
+            printf("ok %.12g %s\n", v.value, mdcu_quality_name(v.quality));
+            continue;
+        }
         for (char *a; (a = strtok(NULL, " \n")) && k < 64;) w[k++] = (uint16_t)strtoul(a, NULL, 0);
         int rc = -1;
         mdcu_tag_ref_t r;

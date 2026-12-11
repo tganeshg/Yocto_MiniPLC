@@ -401,3 +401,19 @@ bit triggers toggled by the PLC every 200 ms), a broker that drops the link ever
   keep-alive with the reason `timeout`, and a stop takes 0.1 s. Only a name lookup
   can still block; the stop then does not wait for the thread.
 
+### Step 4: status in the pool, done 2026-12-11
+
+- `MDCU_SYS_MQT_*` at SYS+62..77 (`mdcu_regmap.h`): flags (enabled, connected, clock
+  not set), connected, last error code, rules on, alive, sent, buffered, dropped,
+  last acknowledged, last fired. Written twice a second; alive 0 and flags 0 on a
+  clean stop.
+- Tags `mqtt.connected`, `mqtt.sent`, `mqtt.buffered`, `mqtt.dropped` (published by
+  plc-firmware, written by the publisher, stale after 5 s if it stops). `mqtt` is a
+  reserved device name now, like `sys`, `plc`, `io`.
+- Per-rule counts (fired, suppressed, last fired, tags) and the connection state in
+  `/run/mqtt-publisher.json`, for REST.
+- **Different:** no `MDCU_VERSION` bump. Only register addresses were added; the
+  shared-memory layout is unchanged, so nothing else has to be rebuilt together.
+- Host test: 13 more checks in `publisher_test.py` (registers, tags, status file,
+  counters, stop, MQTT off); 65 in all.
+

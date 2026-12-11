@@ -52,6 +52,11 @@ static const tag_sys_t k_plc[] = {
     { MDCU_SYS_PLC_LATE_MAX_US, "plc.late_max_us", "Latest scan start", MDCU_TT_U32, 1.0, "\u00b5s", "How late a scan ever started" },
     { MDCU_SYS_PLC_MISSED,      "plc.missed",      "Missed cycles",    MDCU_TT_U32,  1.0, "",   "" },
     { MDCU_SYS_PLC_MATH_ERRORS, "plc.math_errors", "Calculation errors", MDCU_TT_U32, 1.0, "",  "Division by zero and similar" },
+    /* written by mqtt-publisher, stale when it is off or stopped */
+    { MDCU_SYS_MQT_CONNECTED,   "mqtt.connected",  "MQTT connected",   MDCU_TT_BOOL, 1.0, "",   "Connected to the broker" },
+    { MDCU_SYS_MQT_SENT,        "mqtt.sent",       "MQTT messages sent", MDCU_TT_U32, 1.0, "",  "Acknowledged by the broker since start" },
+    { MDCU_SYS_MQT_BUFFERED,    "mqtt.buffered",   "MQTT buffered",    MDCU_TT_U16,  1.0, "",   "Waiting for the broker, of 1024" },
+    { MDCU_SYS_MQT_DROPPED,     "mqtt.dropped",    "MQTT dropped",     MDCU_TT_U32,  1.0, "",   "Lost because the buffer was full" },
 };
 const size_t tag_registry_sys_count = sizeof(tag_registry_sys) / sizeof(tag_registry_sys[0]);
 
@@ -199,7 +204,7 @@ static bool text_ok(const char *s, size_t max)
 static bool device_ok(const char *s)
 {
     size_t n = strlen(s);
-    if (n == 0 || n >= TAG_DEVICE_LEN || !strcmp(s, "sys") || !strcmp(s, "plc") || !strcmp(s, "io") || !(s[0] >= 'a' && s[0] <= 'z'))
+    if (n == 0 || n >= TAG_DEVICE_LEN || !strcmp(s, "sys") || !strcmp(s, "plc") || !strcmp(s, "io") || !strcmp(s, "mqtt") || !(s[0] >= 'a' && s[0] <= 'z'))
         return false;
     for (; *s; s++)
         if (!((*s >= 'a' && *s <= 'z') || (*s >= '0' && *s <= '9') || *s == '_')) return false;
@@ -450,7 +455,7 @@ static int rebuild_locked(void)
     for (size_t i = 0; i < sizeof(k_plc) / sizeof(k_plc[0]); i++) {
         const tag_sys_t *y = &k_plc[i];
         const char *dot = strchr(y->id, '.');
-        char dev[8];
+        char dev[16];
         rtag_t *t = &s_work[n++];
         snprintf(dev, sizeof(dev), "%.*s", (int)(dot - y->id), y->id);
         tag_init(t, dev, dot + 1, dev, 0);

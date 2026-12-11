@@ -18,7 +18,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define MQTT_PUBLISHER_VERSION "0.2.0"
+#define MQTT_PUBLISHER_VERSION "0.4.0"
 
 #define MQL_MAX_PAYLOAD   8192     /* bigger data messages are not sent (§7.3) */
 #define MQL_PER_PUMP      2        /* pump every 100 ms -> at most 20 messages/s */
