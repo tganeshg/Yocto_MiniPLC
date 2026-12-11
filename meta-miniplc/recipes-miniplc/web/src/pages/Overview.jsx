@@ -7,6 +7,7 @@ import { getDlmsConfig, getDlmsStatus } from "../api/dlms.js";
 import { isModbusConfigured, isDlmsConfigured } from "../domain/protocols.js";
 import { getTimezone, fmtInZone, zoneOffsetLabel } from "../api/timezone.js";
 import { formatUptime } from "../domain/sysmap.js";
+import { getNetwork } from "../api/network.js";
 
 /*
  * Overview --- "Command Center" dashboard.
@@ -15,9 +16,11 @@ import { formatUptime } from "../domain/sysmap.js";
  * uptime, and the LIVE/STALE/DEMO freshness pill.
  *
  * The blocks below (device identity, CPU load / memory gauges, protocol status,
- * network & fieldbus interfaces) have no backend feed yet. They render
+ * fieldbus interfaces) have no backend feed yet. They render
  * representative PLACEHOLDER values so the layout is complete; wiring each to a
  * real endpoint later is a data-only swap (replace the const with a hook).
+ *
+ * The network interfaces are LIVE (GET /api/system/network, polled every 10 s).
  */
 
 // ---- static placeholders (pending firmware / API) ------------------------
@@ -31,25 +34,6 @@ const PLACEHOLDER_PROTOCOLS = [
   { name: "MQTT", state: "ok", detail: "Connected" },
   { name: "OPC UA", state: "warn", detail: "Idle" },
 ];
-
-const UPLINKS = [
-  {
-    name: "LAN 1", type: "Ethernet", state: "ok", statusText: "Up",
-    rows: [["IP Address", "10.42.0.252"], ["Netmask", "255.255.255.0"], ["Gateway", "10.42.0.1"]],
-  },
-  {
-    name: "LAN 2", type: "Ethernet", state: "ok", statusText: "Up",
-    rows: [["IP Address", "192.168.1.50"], ["Netmask", "255.255.255.0"], ["Gateway", "192.168.1.1"]],
-  },
-  {
-    name: "Wi-Fi", type: "Wireless", state: "ok", tag: { text: "STA", kind: "sta" },
-    rows: [
-      ["SSID", "PlantFloor-5G"], ["Signal", "-58 dBm"], ["IP Address", "192.168.4.23"],
-      ["Netmask", "255.255.255.0"], ["Gateway", "192.168.4.1"],
-    ],
-  },
-];
-const UPLINK_COMMON = { defaultRoute: "LAN 1 \u00B7 10.42.0.1", dns: "8.8.8.8, 1.1.1.1" };
 
 const FIELDBUS = [
   {
@@ -108,6 +92,26 @@ function useProtocolTiles() {
   if (dlOn) tiles.push(masterTile("DLMS / COSEM", dl, dlSt.data?.status, "reading"));
   tiles.push(plcTile(plc.error ? null : plc.data));
   return tiles;
+}
+
+// One panel per interface the device really has. Address, link and route come
+// from the device; nothing is filled in when it is unknown.
+const IFACE_LABEL = { ethernet: "Ethernet", wireless: "Wireless" };
+function ifaceItem(i) {
+  const up = i.carrier === true || (i.carrier == null && i.state === "up");
+  const addr = i.ipv4[0];
+  const state = !up ? "off" : addr ? "ok" : "warn";
+  let statusText = !up ? (i.kind === "wireless" ? "Not connected" : "No cable") : addr ? "Up" : "No address";
+  if (up && i.speedMbit) statusText += ` \u00B7 ${i.speedMbit} Mbit/s`;
+  const rows = [
+    ["IP Address", addr ? addr.address : "\u2014"],
+    ["Netmask", addr ? addr.netmask : "\u2014"],
+    ["Gateway", i.gateway || "\u2014"],
+  ];
+  for (const extra of i.ipv4.slice(1)) rows.push(["Also", `${extra.address}/${extra.prefix}`]);
+  if (i.config) rows.push(["Address from", i.config === "dhcp" ? "DHCP" : i.config === "static" ? "Static" : i.config]);
+  rows.push(["MAC", i.mac || "\u2014"]);
+  return { name: i.name, type: IFACE_LABEL[i.kind] || i.kind, state, statusText, rows };
 }
 
 const tempPct = (c) => Math.max(0, Math.min(100, (c / 85) * 100));
@@ -171,6 +175,7 @@ function Iface({ item }) {
 export default function Overview() {
   const { status, source } = useSystemStatus(2000);
   const protocols = [...useProtocolTiles(), ...PLACEHOLDER_PROTOCOLS];
+  const net = usePoll(getNetwork, 10000);
   const [lastUpdate, setLastUpdate] = useState(null);
   const [now, setNow] = useState(Date.now());
   const lastHb = useRef(null);
@@ -318,20 +323,32 @@ export default function Overview() {
       <div className="mdcu-card mt-3">
         <div className="mdcu-stat-label">Network / Uplink Interfaces</div>
         <div className="ov-ifaces">
-          {UPLINKS.map((i) => (
-            <Iface key={i.name} item={i} />
+          {net.data?.interfaces.map((i) => (
+            <Iface key={i.name} item={ifaceItem(i)} />
           ))}
         </div>
-        <div className="ov-common">
-          <span>
-            <b>Default Route</b>
-            {UPLINK_COMMON.defaultRoute}
-          </span>
-          <span>
-            <b>DNS Servers</b>
-            {UPLINK_COMMON.dns}
-          </span>
-        </div>
+        {net.data ? (
+          <div className="ov-common">
+            <span>
+              <b>Default Route</b>
+              {net.data.defaultRoute
+                ? `${net.data.defaultRoute.interface} \u00B7 ${net.data.defaultRoute.gateway}`
+                : "None"}
+            </span>
+            <span>
+              <b>DNS Servers</b>
+              {net.data.dns.length ? net.data.dns.join(", ") : "None"}
+            </span>
+            <span>
+              <b>Host Name</b>
+              {net.data.hostname || "\u2014"}
+            </span>
+          </div>
+        ) : (
+          <div className="text-secondary small py-3">
+            {net.error ? "The device did not answer \u2014 network details unavailable." : "Loading\u2026"}
+          </div>
+        )}
       </div>
 
       <div className="mdcu-card mt-3">
