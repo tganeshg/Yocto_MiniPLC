@@ -5,6 +5,8 @@ import { getMasterConfig, getMasterStatus } from "../api/modbus.js";
 import { getStatus as getPlcStatus } from "../api/plc.js";
 import { getDlmsConfig, getDlmsStatus } from "../api/dlms.js";
 import { isModbusConfigured, isDlmsConfigured } from "../domain/protocols.js";
+import { getMqttStatus } from "../api/mqtt.js";
+import { mqttBadge } from "../domain/mqtt.js";
 import { getTimezone, fmtInZone, zoneOffsetLabel } from "../api/timezone.js";
 import { formatUptime } from "../domain/sysmap.js";
 import { getNetwork, getHealth } from "../api/network.js";
@@ -27,10 +29,9 @@ import { getNetwork, getHealth } from "../api/network.js";
 // ---- static placeholders (pending firmware / API) ------------------------
 const DEVICE = { model: "FXD-iX-R1", firmware: "v0.4.1", ui: "v0.1.0", serial: "FX24-000137" };
 
-// Modbus, DLMS and PLC tiles are LIVE (see useProtocolTiles below). These remain
-// placeholders until MQTT / OPC UA have a status feed.
+// Modbus, DLMS, MQTT and PLC tiles are LIVE (see useProtocolTiles below). OPC UA
+// remains a placeholder until it has a status feed.
 const PLACEHOLDER_PROTOCOLS = [
-  { name: "MQTT", state: "ok", detail: "Connected" },
   { name: "OPC UA", state: "warn", detail: "Idle" },
 ];
 
@@ -72,6 +73,16 @@ function plcTile(s) {
   return { name, state: "off", detail: "Stopped" };
 }
 
+// MQTT appears once it is switched on; the dot follows the broker connection.
+function mqttTile(st) {
+  const name = "MQTT";
+  const b = mqttBadge(st);
+  const n = (st?.rules || []).filter((r) => r.enabled).length;
+  if (st?.state === "connected")
+    return { name, state: "ok", detail: `Connected \u00B7 ${n} rule${n === 1 ? "" : "s"}${st.buffered ? ` \u00B7 ${st.buffered} waiting` : ""}` };
+  return { name, state: b.dot, detail: st?.state === "error" && st.buffered ? `${b.text} \u00B7 ${st.buffered} waiting` : b.text };
+}
+
 function useProtocolTiles() {
   const [mb, setMb] = useState(null);
   const [dl, setDl] = useState(null);
@@ -86,9 +97,11 @@ function useProtocolTiles() {
   const mbSt = usePoll(() => (mbOn ? getMasterStatus() : Promise.resolve(null)), 2000, [mbOn]);
   const dlSt = usePoll(() => (dlOn ? getDlmsStatus() : Promise.resolve(null)), 2000, [dlOn]);
   const plc = usePoll(getPlcStatus, 2000);
+  const mq = usePoll(getMqttStatus, 2000);
   const tiles = [];
   if (mbOn) tiles.push(masterTile(mb.connection.transport === "rtu" ? "Modbus RTU" : "Modbus TCP", mb, mbSt.data?.status, "read"));
   if (dlOn) tiles.push(masterTile("DLMS / COSEM", dl, dlSt.data?.status, "reading"));
+  if (!mq.error && mq.data?.enabled) tiles.push(mqttTile(mq.data));
   tiles.push(plcTile(plc.error ? null : plc.data));
   return tiles;
 }

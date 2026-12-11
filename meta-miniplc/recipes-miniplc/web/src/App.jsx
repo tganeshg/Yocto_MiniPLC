@@ -4,6 +4,7 @@ import AppShell from "./layout/AppShell.jsx";
 import Overview from "./pages/Overview.jsx";
 import Modbus from "./pages/Modbus.jsx";
 import Dlms from "./pages/Dlms.jsx";
+import Mqtt from "./pages/Mqtt.jsx";
 import Status from "./pages/Status.jsx";
 import Tags from "./pages/Tags.jsx";
 import Settings from "./pages/Settings.jsx";
@@ -19,6 +20,7 @@ const PAGES = {
   "/": <Overview />,
   "/protocols/modbus": <Modbus />,
   "/protocols/dlms": <Dlms />,
+  "/iot/mqtt": <Mqtt />,
   "/status": <Status />,
   "/tags": <Tags />,
   "/plc": <Suspense fallback={<div className="text-secondary small">Loading…</div>}><Plc /></Suspense>,

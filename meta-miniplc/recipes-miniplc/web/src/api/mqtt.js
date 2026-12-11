@@ -1,0 +1,31 @@
+/*
+ * api/mqtt.js --- MQTT publisher settings and status (design 03 §5, §7.4, §9).
+ *
+ *   GET  /api/config/mqtt          settings; never the password, only `passwordSet`.
+ *                                  Before the first save: `saved: false` and the
+ *                                  suggested rules (one per tag group). Also
+ *                                  `defaults` {clientId, baseTopic} and `limits`.
+ *   POST /api/config/mqtt          the same shape; 400 {error: "rules[0].low: must be
+ *                                  below high"}. Leaving out `password` keeps the
+ *                                  stored one, "" clears it. Restarts mqtt-publisher.
+ *   GET  /api/config/mqtt/status   { running, enabled, state: connected | connecting |
+ *                                  error | off | stopped, broker, clientId, baseTopic,
+ *                                  err, errText, sent, buffered, capacity, dropped,
+ *                                  tooBig, connects, lastOkMs, clockSet,
+ *                                  rules: [{ name, enabled, topic, fired, suppressed,
+ *                                  lastFiredMs, tags }] }
+ * No demo fallback: when the device does not answer, the page says so.
+ */
+import { api } from "./client.js";
+
+export const getMqttConfig = () => api.get("/config/mqtt");
+export const getMqttStatus = () => api.get("/config/mqtt/status");
+
+/** Sends the settings. `password`: undefined keeps the stored one, "" clears it. */
+export function saveMqttConfig(cfg, password) {
+  const { passwordSet, defaults, limits, saved, fileError, ...body } = cfg;   // eslint-disable-line no-unused-vars
+  delete body.password;
+  if (password !== undefined) body.password = password;
+  body.rules = (body.rules || []).map(({ _key, ...r }) => r);                // eslint-disable-line no-unused-vars
+  return api.post("/config/mqtt", body, { timeout: 15000 });
+}

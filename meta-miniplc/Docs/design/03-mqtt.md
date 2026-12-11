@@ -435,3 +435,22 @@ bit triggers toggled by the PLC every 200 ms), a broker that drops the link ever
 - **Found and fixed during the test:** a settings struct of about 70 kB on a web
   server thread's stack crashed plc-firmware on the first GET.
 
+### Step 6: web page, done 2026-12-11
+
+- `IoT > MQTT` (`pages/Mqtt.jsx`, `api/mqtt.js`, `domain/mqtt.js`): broker settings
+  (password write-only, "remove the stored password"), live status (state with the
+  reason, sent, last sent, dropped, connects, buffer x of 1024 as a bar, client id and
+  base topic, a warning when the clock is not set), and the rules table (method,
+  when, data, full topic, sent, merged, last) with on/off, edit, delete.
+- Rule editor: the method's fields only; trigger and control from the tag list or a
+  register (bit, type), with the tag's live value and quality and, for ranges,
+  whether it is inside now; data as whole groups or single tags (with a filter) and
+  register ranges; topic with the full-topic preview; the same checks as the device
+  before Add. The device's own answer is shown on Save.
+- Before the first save the page shows the suggested rules and says so.
+- Overview: the MQTT tile is live (Connected · n rules · waiting messages, or the
+  error, or not shown while MQTT is off). OPC UA stays a placeholder.
+- Checked in the browser on the Pi: settings saved from the page, connected to the
+  PC broker, a "leaves a range" rule made in the editor (sys.cpu_temp 20..40)
+  published `side: "high", start: true` at once; Overview tile green.
+
