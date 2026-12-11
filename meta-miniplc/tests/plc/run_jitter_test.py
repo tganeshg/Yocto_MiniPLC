@@ -15,7 +15,10 @@ Limits: start at most 1 ms late, no missed cycle, average cycle +/- 0.1 %,
 work time within 0.5 ms of its median. Exit 1 if a limit is broken.
 
 The Modbus and DLMS settings are replaced by unreachable devices during the test
-and put back afterwards. Not covered: touching the screen.
+and put back afterwards. In probe mode the real plc-runtime is stopped while the
+probe runs (outputs off) and started again afterwards if it was running, in the
+mode it had: the probe uses the same priority 80, so both would make each other
+late and the PLC's own statistics would show it. Not covered: touching the screen.
 
 Env: PI_IP (default 10.42.0.252), CC (cross compiler; else found in the build tree).
 """
@@ -214,7 +217,14 @@ def main():
 
     ssh("; ".join(f"[ -e /etc/plc/{c} ] && cp -p /etc/plc/{c} {DIR}/{c}" for c in CONFIGS) + "; true")
     ok = True
+    plc_was_running = False
     try:
+        if not a.runtime:
+            # The probe and the PLC scan would share priority 80 and delay each other.
+            plc_was_running = ssh("pidof plc-runtime >/dev/null && echo yes || echo no").strip() == "yes"
+            if plc_was_running:
+                ssh("/etc/init.d/plc-runtime stop >/dev/null 2>&1", timeout=60)
+                print("(stopped plc-runtime for the probe runs; outputs are off until the end)", flush=True)
         req = urllib.request.Request(f"http://{PI}/api/config/dlms/master", method="POST",
                                      data=json.dumps(DLMS_DEAD).encode(),
                                      headers={"Content-Type": "application/json"})
@@ -243,6 +253,9 @@ def main():
         ssh(f"touch {DIR}/stop; {back}; " + "; ".join(f"/etc/init.d/{s} restart >/dev/null 2>&1" for s in SERVICES)
             + f"; sleep 2; rm -rf {DIR}", timeout=120)
         print("(restored the Modbus and DLMS settings)")
+        if plc_was_running:
+            ssh("/etc/init.d/plc-runtime start >/dev/null 2>&1", timeout=60)
+            print("(started plc-runtime again, in its saved mode)")
     print("ALL PASS" if ok else "FAILED")
     return 0 if ok else 1
 

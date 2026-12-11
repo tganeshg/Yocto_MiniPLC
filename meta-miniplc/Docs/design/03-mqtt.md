@@ -379,5 +379,7 @@ bit triggers toggled by the PLC every 200 ms), a broker that drops the link ever
   probe at priority 80 while the real PLC keeps running at priority 80, so each run
   makes the real PLC start up to about 1.3 ms late (the PLC records lateness also in
   Stop). Two runs earlier on 2026-12-11 left about 6,000 such scans in the PLC
-  statistics. Fix proposed separately: stop plc-runtime during the probe runs.
+  statistics. **Fixed** the same day: the probe runs now stop plc-runtime and start it
+  again in its saved mode; the PLC came back in Run with a worst start of 174 µs, and
+  the probe itself improved (worst 155 µs instead of about 250 µs).
 
