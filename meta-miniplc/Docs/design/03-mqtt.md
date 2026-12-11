@@ -204,7 +204,7 @@ is a second encoder, not a new publisher.
 
 - `ts`: milliseconds UTC when the values were read. `seq` counts messages over all
   rules, so a subscriber can see gaps.
-- `cause`: `{"method":"periodic"}`, `{"method":"bit","trigger":"io.di1","edge":"rising"}`,
+- `cause`: `{"method":"periodic","periodSec":10}`, `{"method":"bit","trigger":"io.di1","edge":"rising"}`,
   or as above with `side` `low` / `high` (leave) or `inside` (enter). `suppressed: n`
   when §6.6 flooding applied.
 - `v` is the scaled value (as `/api/tags/values`), `null` if the tag never had one.
@@ -483,4 +483,21 @@ bit triggers toggled by the PLC every 200 ms), a broker that drops the link ever
 - The publisher links libssl/libcrypto only to read why a check failed.
 - Tests: `tls_test.py` (PC, 14 checks); `run_mqtt_api_test.py` on the Pi now 53 checks
   with TLS to a PC broker (CA, wrong CA, client certificate, removed files).
+
+### Step 9: timing gate, end to end, docs, done 2026-12-11
+
+- `run_jitter_test.py` with the publisher sending 6 messages a second (each rule: all
+  tags plus 256 registers, about 1.4 kB): probe mode all loads ALL PASS, worst start
+  0.17 ms; real plc-runtime 2 minutes, broker stopped halfway (250 buffered): worst
+  start 0.28 ms, 0 missed.
+- `run_mqtt_test.py` on the Pi, 34 checks: Modbus simulator -> `modbus1.*`, a PLC
+  program -> `plc.trig`; periodic, bit (rising only), leave and enter range (start
+  message, no second message on a jump from high to low, §6.3); broker stopped during
+  events: buffered, then in order with no gap in `seq`; device gone: values bad with
+  the last value kept, no range event for the gap; worker killed: restarted, messages
+  go on; PLC: no missed cycle.
+- Found and fixed: after a reconnect, a QoS 1 message that was in flight arrived twice
+  (libmosquitto resends it itself, and the buffer requeued it as well). Now only QoS 0
+  is requeued. mqtt-publisher r6 (0.9.0).
+- Docs: CLAUDE.md, PLAN.md, tests/README.
 

@@ -19,6 +19,7 @@
 | **PLC Firmware** (`plc-firmware`) | `recipes-miniplc/plc-firmware-src/` | REST API, tag registry, PLC projects |
 | **PLC runtime** (`plc-runtime`) | `recipes-miniplc/plc-runtime/` | Real-time scan, GPIO, LD/ST compiler |
 | **DLMS poller** (`dlms-poller`) | `recipes-miniplc/dlms-poller/` + `dlms-common/` | Standalone DLMS/COSEM client; only Gurux-linked binary |
+| **MQTT publisher** (`mqtt-publisher`) | `recipes-miniplc/mqtt-publisher/` + `mqtt-common/` | Publishes tags and registers to a broker as JSON; only libmosquitto-linked binary |
 | **Web UI** (`mini-plc-web`) | `recipes-miniplc/web/` (source) → `mini-plc-web/` (recipe) | Browser-based dashboard / PLC programmer |
 
 **Protocol role on the RPi:** CLIENT / MASTER for all industrial protocols
@@ -119,6 +120,35 @@ poller stopped); the HMI tiles still have to be looked at on the touchscreen.
 `plc-firmware` r10. All tests pass on the Pi: Modbus 42/42, DLMS tags 28/28, tags API
 81/81, pool 164/164, DLMS 7/7, faults 18/18, DLMS REST 39/39, time zone 24/24.
 **The tag phase is complete** and in the full image built 2026-11-29 (`d3ccb74`).
+
+---
+
+## MQTT phase (Docs/design/03-mqtt.md) ✅ DONE & VERIFIED ON THE PI (2026-12-11)
+
+Steps 0-9 built and tested; details per step in the design, §13.
+
+- **`mqtt-publisher`** (r6, own process under the shared supervisor): JSON over MQTT 3.1.1
+  to any standard broker, QoS 1 (or 0), status message with last will, meta message.
+  Four publish methods: periodic, on a trigger bit, leaving a range, entering a range
+  (hysteresis, once at start, at most once a second per rule). Tags with quality, raw
+  register ranges. 1024 messages buffered in memory while the broker is away, oldest
+  first afterwards, oldest dropped and counted when full. TLS: own CA or the system
+  store, server check, client certificate; every failure in words.
+- **Status** in the pool (`MDCU_SYS_MQT_*`) and as tags (`mqtt.connected`, `mqtt.sent`,
+  `mqtt.buffered`, `mqtt.dropped`), and as `/run/mqtt-publisher.json`.
+- **REST** (`plc-firmware` r15): `GET|POST /api/config/mqtt` (password and TLS key never
+  sent back), `GET /api/config/mqtt/status`. Settings `/etc/plc/mqtt.json` (0600), TLS files
+  `/etc/plc/mqtt/`.
+- **Web** (`mini-plc-web` r8): IoT > MQTT page (broker, TLS, rules editor, live status);
+  Overview tile. **Touchscreen** (HMI r24): IoT tab and the Overview row, read only.
+- **Tests:** PC 349 checks (`tests/mqtt/run_host_test.sh`, includes outages and TLS); on the
+  Pi `run_mqtt_api_test.py` 53/53 and `run_mqtt_test.py` 34/34 (all four methods driven by
+  a PLC program and the Modbus simulator; broker, device and publisher faults; no message
+  lost or sent twice). Jitter test with the publisher at 6 messages a second: probe 0.17 ms,
+  plc-runtime 0.28 ms worst start, 0 missed.
+
+**Open:** Sparkplug B (design §12); a real cloud broker (only Mosquitto on the PC so far);
+24-hour run; not yet in a flashed image (binaries copied to the Pi).
 
 ---
 
@@ -400,8 +430,8 @@ card shows local time in the chosen zone with UTC underneath.
   happy path; vendor quirks, ciphering and big object lists are untested).
 - Not checked: the touchscreen itself (DLMS tab, Overview tiles, clock,
   "Poller stopped").
-- Overview CPU load, memory, network, fieldbus, MQTT, OPC UA and PLC Runtime
-  values are placeholders.
+- Overview: OPC UA is still a placeholder (CPU load, memory, network, MQTT and the
+  PLC are real now).
 - DLMS not supported: ciphering, HLS authentication, HDLC over serial/optical,
   profile generic / block-heavy objects, push/notifications.
 

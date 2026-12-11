@@ -256,7 +256,10 @@ static void *net_thread(void *arg)
         }
         bool was = L.st.connected;
         L.st.connected = false;
-        mqq_requeue(&L.q);
+        /* QoS 1: libmosquitto keeps unacknowledged messages and sends them again
+         * (same mid, so on_publish still acks them here); a requeue would send
+         * each one twice. QoS 0: it drops them, so send them again ourselves. */
+        if (L.qos == 0) mqq_requeue(&L.q);
         if (L.stop) break;
         if (!L.err_this_try) {                    /* else on_connect said why */
             errno = saved;
