@@ -7,7 +7,7 @@ import { getDlmsConfig, getDlmsStatus } from "../api/dlms.js";
 import { isModbusConfigured, isDlmsConfigured } from "../domain/protocols.js";
 import { getTimezone, fmtInZone, zoneOffsetLabel } from "../api/timezone.js";
 import { formatUptime } from "../domain/sysmap.js";
-import { getNetwork } from "../api/network.js";
+import { getNetwork, getHealth } from "../api/network.js";
 
 /*
  * Overview --- "Command Center" dashboard.
@@ -20,13 +20,12 @@ import { getNetwork } from "../api/network.js";
  * representative PLACEHOLDER values so the layout is complete; wiring each to a
  * real endpoint later is a data-only swap (replace the const with a hook).
  *
- * The network interfaces are LIVE (GET /api/system/network, polled every 10 s).
+ * The network interfaces are LIVE (GET /api/system/network, polled every 10 s),
+ * and so are the CPU load and memory gauges (GET /api/system/health, every 2 s).
  */
 
 // ---- static placeholders (pending firmware / API) ------------------------
 const DEVICE = { model: "FXD-iX-R1", firmware: "v0.4.1", ui: "v0.1.0", serial: "FX24-000137" };
-const LOAD_PCT = 37; // CPU load %  (placeholder)
-const MEM_PCT = 61; // memory %    (placeholder)
 
 // Modbus, DLMS and PLC tiles are LIVE (see useProtocolTiles below). These remain
 // placeholders until MQTT / OPC UA have a status feed.
@@ -122,9 +121,9 @@ function Dot({ state }) {
   return <span className={`ov-dot ov-${state}`} />;
 }
 
-function Gauge({ label, value, unit, pct, color }) {
+function Gauge({ label, value, unit, pct, color, title }) {
   return (
-    <div className="ov-gauge">
+    <div className="ov-gauge" title={title}>
       <div className="ov-ring" style={{ "--p": `${pct}%`, "--gc": color }}>
         <div className="ov-ring-in">
           <b>{value}</b>
@@ -176,6 +175,13 @@ export default function Overview() {
   const { status, source } = useSystemStatus(2000);
   const protocols = [...useProtocolTiles(), ...PLACEHOLDER_PROTOCOLS];
   const net = usePoll(getNetwork, 10000);
+  const health = usePoll(getHealth, 2000);
+  // Gauge values only while the device answers; "--" rather than an old number.
+  const hl = health.error ? null : health.data;
+  const loadPct = hl?.cpuPct ?? null;
+  const memPct = hl?.memUsedPct ?? null;
+  const memTitle = hl?.memTotalKb != null
+    ? `${Math.round((hl.memTotalKb - hl.memAvailableKb) / 1024)} of ${Math.round(hl.memTotalKb / 1024)} MB in use` : undefined;
   const [lastUpdate, setLastUpdate] = useState(null);
   const [now, setNow] = useState(Date.now());
   const lastHb = useRef(null);
@@ -272,7 +278,13 @@ export default function Overview() {
         <div className="mdcu-card">
           <div className="mdcu-stat-label">Health</div>
           <div className="ov-gauges">
-            <Gauge label="CPU Load" value={`${LOAD_PCT}%`} unit="LOAD" pct={LOAD_PCT} color="var(--mdcu-primary)" />
+            <Gauge
+              label="CPU Load"
+              value={loadPct != null ? `${loadPct}%` : "--"}
+              unit="LOAD"
+              pct={loadPct ?? 0}
+              color={loadPct >= 90 ? "var(--mdcu-danger)" : loadPct >= 75 ? "var(--mdcu-warning)" : "var(--mdcu-primary)"}
+            />
           </div>
         </div>
 
@@ -292,7 +304,14 @@ export default function Overview() {
         <div className="mdcu-card">
           <div className="mdcu-stat-label">Memory</div>
           <div className="ov-gauges">
-            <Gauge label="Memory" value={`${MEM_PCT}%`} unit="RAM" pct={MEM_PCT} color="#7a63e0" />
+            <Gauge
+              label="Memory"
+              value={memPct != null ? `${memPct}%` : "--"}
+              unit="RAM"
+              pct={memPct ?? 0}
+              color={memPct >= 90 ? "var(--mdcu-danger)" : "#7a63e0"}
+              title={memTitle}
+            />
           </div>
         </div>
       </div>

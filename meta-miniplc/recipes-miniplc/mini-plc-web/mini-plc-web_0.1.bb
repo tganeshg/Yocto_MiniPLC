@@ -1,5 +1,5 @@
 SUMMARY = "Mini PLC browser configurator (static Vite build installed under nginx)"
-PR = "r5"
+PR = "r6"
 DESCRIPTION = "Ships pre-built web assets. Regenerate files/web-dist.tar.gz from recipes-miniplc/web (npm ci && npm run build, then tar dist/)."
 HOMEPAGE = "https://github.com/"
 LICENSE = "MIT"
