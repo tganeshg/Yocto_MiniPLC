@@ -22,10 +22,11 @@ export const getMqttConfig = () => api.get("/config/mqtt");
 export const getMqttStatus = () => api.get("/config/mqtt/status");
 
 /** Sends the settings. `password`: undefined keeps the stored one, "" clears it. */
-export function saveMqttConfig(cfg, password) {
-  const { passwordSet, defaults, limits, saved, fileError, ...body } = cfg;   // eslint-disable-line no-unused-vars
+export function saveMqttConfig(cfg, password, tlsFiles) {
+  const { passwordSet, defaults, limits, saved, fileError, tlsFiles: _stored, ...body } = cfg;   // eslint-disable-line no-unused-vars
   delete body.password;
   if (password !== undefined) body.password = password;
+  if (tlsFiles && Object.keys(tlsFiles).length) body.tlsFiles = tlsFiles;   // PEM text; "" removes
   body.rules = (body.rules || []).map(({ _key, ...r }) => r);                // eslint-disable-line no-unused-vars
   return api.post("/config/mqtt", body, { timeout: 15000 });
 }

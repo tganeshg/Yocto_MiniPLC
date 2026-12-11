@@ -4,13 +4,17 @@
 #include "mqtt_queue.h"
 
 #include <mosquitto.h>
+#include <openssl/ssl.h>
+#include <openssl/x509_vfy.h>
 
 #include <errno.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <time.h>
+#include <unistd.h>
 
 static struct {
     pthread_mutex_t mx;               /* recursive: callbacks may run inside a library call */
@@ -27,6 +31,10 @@ static struct {
     int             offline_mid;      /* the clean-stop "offline" message */
     bool            offline_acked;
     int             backoff_s;
+    bool            err_this_try;     /* on_connect already gave the reason */
+    char            tls_text[160];    /* last TLS complaint of the library */
+    bool            tls_bad;          /* TLS settings unusable: do not connect */
+    bool            tls_on;
 } L;
 
 static int64_t wall_ms(void)
@@ -63,6 +71,101 @@ static void set_err_rc(int rc)
     else set_err(MQL_E_OTHER, mosquitto_strerror(rc));
 }
 
+/* What the library or OpenSSL said, in words a user can act on. */
+static const char *tls_words(const char *raw)
+{
+    static const struct { const char *has, *say; } k[] = {
+        { "host name verification failed", "broker certificate is not for this host name" },
+        { "has expired",                   "broker certificate has expired" },
+        { "not valid yet",                 "broker certificate not valid yet (is the clock set?)" },
+        { "certificate verify failed",     "broker certificate not trusted: check the CA" },
+        { "inconsistent",                  "client key does not match the client certificate" },
+        { "key values mismatch",           "client key does not match the client certificate" },
+        { "certificate required",          "the broker wants a client certificate" },
+        { "handshake failure",             "TLS handshake refused by the broker" },
+        { "unknown ca",                    "the broker does not trust the client certificate" },
+        { "bad certificate",               "the broker refused the client certificate" },
+        { "wrong version number",          "the broker port does not speak TLS" },
+        { "packet length too long",        "the broker port does not speak TLS" },
+        { "Unable to load CA",             "cannot read the CA file" },
+        { "Unable to load client certificate", "cannot read the client certificate" },
+        { "Unable to load client key",     "cannot read the client key" },
+    };
+    for (size_t i = 0; i < sizeof(k) / sizeof(k[0]); i++)
+        if (strcasestr(raw, k[i].has)) return k[i].say;
+    return raw;
+}
+
+static void on_log(struct mosquitto *m, void *ud, int level, const char *str)
+{
+    (void)m; (void)ud;
+    if (!(level & (MOSQ_LOG_ERR | MOSQ_LOG_WARNING))) return;
+    if (!strstr(str, "OpenSSL") && !strstr(str, "certificate") && !strstr(str, "TLS") && !strstr(str, "host name")) return;
+    /* OpenSSL says only "certificate verify failed"; the session, still open while
+     * the library logs, knows whether the CA or the host name was wrong. */
+    char buf[sizeof(L.tls_text)];
+    snprintf(buf, sizeof(buf), "%s", str);
+    SSL *ssl = mosquitto_ssl_get(m);
+    if (ssl && strstr(str, "certificate verify failed")) {
+        long v = SSL_get_verify_result(ssl);
+        if (v == X509_V_ERR_HOSTNAME_MISMATCH || v == X509_V_ERR_IP_ADDRESS_MISMATCH)
+            snprintf(buf, sizeof(buf), "host name verification failed (%s)", X509_verify_cert_error_string(v));
+        else if (v == X509_V_ERR_CERT_HAS_EXPIRED)
+            snprintf(buf, sizeof(buf), "broker certificate has expired");
+        else if (v == X509_V_ERR_CERT_NOT_YET_VALID)
+            snprintf(buf, sizeof(buf), "broker certificate not valid yet (is the clock set?)");
+    }
+    pthread_mutex_lock(&L.mx);
+    /* Keep the most specific line: the library's own host name check, else the
+     * first OpenSSL error, else the first one seen. */
+    bool host = strstr(buf, "host name") != NULL, have_host = strstr(L.tls_text, "host name") != NULL;
+    if (!have_host && (!L.tls_text[0] || host || strstr(str, "OpenSSL Error[0]")))
+        snprintf(L.tls_text, sizeof(L.tls_text), "%s", buf);
+    pthread_mutex_unlock(&L.mx);
+}
+
+/* The reason of a failed attempt: what TLS said, else the library result. */
+static void attempt_failed(int rc)
+{
+    if (L.tls_text[0]) {
+        set_err(MQL_E_TLS, tls_words(L.tls_text));
+        fprintf(stderr, "[MQTT] TLS: %s\n", L.tls_text);
+        L.tls_text[0] = 0;
+    } else if (L.tls_on && !L.st.connected &&
+               (rc == MOSQ_ERR_PROTOCOL || rc == MOSQ_ERR_CONN_LOST || rc == MOSQ_ERR_TLS ||
+                (rc == MOSQ_ERR_ERRNO && (errno == EPROTO || errno == ECONNRESET)))) {
+        /* hung up during the handshake, typically a plain MQTT port */
+        set_err(MQL_E_TLS, "TLS handshake failed: does this port use TLS?");
+    } else {
+        set_err_rc(rc);
+    }
+}
+
+static bool file_ok(const char *p) { return access(p, R_OK) == 0; }
+static bool dir_ok(const char *p) { struct stat st; return stat(p, &st) == 0 && S_ISDIR(st.st_mode); }
+
+static void tls_setup(const mqc_config_t *c)
+{
+    bool ca = file_ok(MQC_TLS_CA), cert = file_ok(MQC_TLS_CERT), key = file_ok(MQC_TLS_KEY);
+    if (cert != key) {
+        set_err(MQL_E_TLS, cert ? "client certificate without its key" : "client key without its certificate");
+        L.tls_bad = true;
+        return;
+    }
+    /* No CA of our own: the system store (also when not verifying, it must load). */
+    const char *capath = ca ? NULL : dir_ok(MQC_TLS_SYSTEM_CAS) ? MQC_TLS_SYSTEM_CAS : MQC_TLS_DIR;
+    int rc = mosquitto_tls_set(L.m, ca ? MQC_TLS_CA : NULL, capath, cert ? MQC_TLS_CERT : NULL, key ? MQC_TLS_KEY : NULL, NULL);
+    if (rc == MOSQ_ERR_SUCCESS) rc = mosquitto_tls_opts_set(L.m, c->tls_verify ? 1 : 0, NULL, NULL);
+    if (rc == MOSQ_ERR_SUCCESS) rc = mosquitto_tls_insecure_set(L.m, !c->tls_verify);
+    if (rc != MOSQ_ERR_SUCCESS) {
+        set_err(MQL_E_TLS, mosquitto_strerror(rc));
+        L.tls_bad = true;
+        return;
+    }
+    fprintf(stderr, "[MQTT] TLS on: CA %s, %s the broker, %s\n", ca ? "own" : "system store",
+            c->tls_verify ? "checking" : "NOT checking", cert ? "client certificate" : "no client certificate");
+}
+
 static void publish_retained(const char *topic, const char *payload, int *mid)
 {
     int rc = mosquitto_publish(L.m, mid, topic, (int)strlen(payload), payload, 1, true);
@@ -86,6 +189,7 @@ static void on_connect(struct mosquitto *m, void *ud, int rc)
         fprintf(stderr, "[MQTT] connected to %s:%d, %u messages waiting\n", L.host, L.port, L.q.count);
     } else {
         set_err(rc == 4 || rc == 5 ? MQL_E_AUTH : MQL_E_REFUSED, mosquitto_connack_string(rc));
+        L.err_this_try = true;
         fprintf(stderr, "[MQTT] broker refused the connection: %s\n", mosquitto_connack_string(rc));
     }
     pthread_mutex_unlock(&L.mx);
@@ -121,6 +225,12 @@ static void *net_thread(void *arg)
     bool first = true;
     pthread_mutex_lock(&L.mx);
     while (!L.stop) {
+        if (L.tls_bad) {                          /* settings unusable: wait for a restart */
+            pthread_cond_wait(&L.cv, &L.mx);
+            continue;
+        }
+        L.err_this_try = false;
+        L.tls_text[0] = 0;
         pthread_mutex_unlock(&L.mx);
         /* Non-blocking TCP connect: a host that never answers times out after the
          * keep-alive in the loop below, and a stop is seen within 200 ms. Only the
@@ -130,7 +240,7 @@ static void *net_thread(void *arg)
         pthread_mutex_lock(&L.mx);
         if (rc != MOSQ_ERR_SUCCESS) {
             errno = saved;
-            set_err_rc(rc);
+            attempt_failed(rc);
             fprintf(stderr, "[MQTT] cannot connect to %s:%d: %s; next try in %d s\n", L.host, L.port,
                     L.st.err_text, L.backoff_s);
             backoff_wait();
@@ -148,10 +258,10 @@ static void *net_thread(void *arg)
         L.st.connected = false;
         mqq_requeue(&L.q);
         if (L.stop) break;
-        if (L.st.err == MQL_E_NONE || was) {
+        if (!L.err_this_try) {                    /* else on_connect said why */
             errno = saved;
-            if (!was && rc == MOSQ_ERR_KEEPALIVE) set_err(MQL_E_TIMEOUT, "no answer from the broker");
-            else set_err_rc(rc);
+            if (!was && rc == MOSQ_ERR_KEEPALIVE && !L.tls_text[0]) set_err(MQL_E_TIMEOUT, "no answer from the broker");
+            else attempt_failed(rc);
         }
         fprintf(stderr, "[MQTT] %s %s:%d%s: %s; next try in %d s\n", was ? "link to" : "cannot connect to", L.host, L.port,
                 was ? " down" : "", L.st.err_text, L.backoff_s);
@@ -186,7 +296,10 @@ int mql_start(const mqc_config_t *c, const char *client_id, const char *base_top
     const char *offline = "{\"online\":false}";
     mosquitto_will_set(L.m, L.status_topic, (int)strlen(offline), offline, 1, true);
     if (c->username[0]) mosquitto_username_pw_set(L.m, c->username, c->password_set ? c->password : NULL);
-    if (c->tls) fprintf(stderr, "[MQTT] TLS is not built yet (design 03 step 8); connecting without it\n");
+    mosquitto_log_callback_set(L.m, on_log);
+    L.tls_on = c->tls;
+    if (c->tls) tls_setup(c);
+    if (L.tls_bad) fprintf(stderr, "[MQTT] TLS settings not usable: %s; not connecting\n", L.st.err_text);
 
     L.running = pthread_create(&L.thread, NULL, net_thread, NULL) == 0;
     return L.running ? 0 : -1;

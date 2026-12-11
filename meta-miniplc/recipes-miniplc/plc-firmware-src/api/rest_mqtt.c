@@ -11,12 +11,14 @@
 #include <mdcu_tag.h>
 
 #include <civetweb.h>
+#include <errno.h>
 #include <json-c/json.h>
 
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -70,6 +72,67 @@ static void restart_publisher(void)
         if (system("/etc/init.d/mqtt-publisher restart >/dev/null 2>&1") != 0) {}
 }
 
+/* ---- TLS files (design 03 §8): PEM text in "tlsFiles", never sent back ---------- */
+#define TLS_FILE_MAX (32 * 1024)
+
+static const struct { const char *key, *path; bool is_key; } k_tls[] = {
+    { "ca",   MQC_TLS_CA,   false },
+    { "cert", MQC_TLS_CERT, false },
+    { "key",  MQC_TLS_KEY,  true  },
+};
+
+static struct json_object *tls_files_json(void)
+{
+    struct json_object *o = json_object_new_object();
+    for (size_t i = 0; i < 3; i++)
+        json_object_object_add(o, k_tls[i].key, json_object_new_boolean(access(k_tls[i].path, F_OK) == 0));
+    return o;
+}
+
+/* Check "tlsFiles" of a POST: { "ca": PEM | "" (remove), ... }, a missing key
+ * keeps the file. want[i]: 0 keep, 1 write text[i], 2 remove. */
+static int tls_files_check(struct json_object *doc, int want[3], const char *text[3], char *err, size_t en)
+{
+    struct json_object *tf, *v;
+    memset(want, 0, 3 * sizeof(int));
+    if (!json_object_object_get_ex(doc, "tlsFiles", &tf) || json_object_is_type(tf, json_type_null)) return 0;
+    if (!json_object_is_type(tf, json_type_object)) { snprintf(err, en, "tlsFiles: must be an object"); return -1; }
+    for (size_t i = 0; i < 3; i++) {
+        if (!json_object_object_get_ex(tf, k_tls[i].key, &v) || json_object_is_type(v, json_type_null)) continue;
+        if (!json_object_is_type(v, json_type_string)) { snprintf(err, en, "tlsFiles.%s: must be text", k_tls[i].key); return -1; }
+        const char *t = json_object_get_string(v);
+        size_t n = strlen(t);
+        if (!n) { want[i] = 2; continue; }
+        if (n > TLS_FILE_MAX) { snprintf(err, en, "tlsFiles.%s: too big (at most 32 kB)", k_tls[i].key); return -1; }
+        if (k_tls[i].is_key) {
+            if (!strstr(t, "-----BEGIN") || !strstr(t, "PRIVATE KEY-----")) {
+                snprintf(err, en, "tlsFiles.key: not a PEM private key"); return -1;
+            }
+            if (strstr(t, "ENCRYPTED")) {
+                snprintf(err, en, "tlsFiles.key: the key has a pass phrase; give it without one"); return -1;
+            }
+        } else if (!strstr(t, "-----BEGIN CERTIFICATE-----") || !strstr(t, "-----END CERTIFICATE-----")) {
+            snprintf(err, en, "tlsFiles.%s: not a PEM certificate", k_tls[i].key); return -1;
+        }
+        want[i] = 1;
+        text[i] = t;
+    }
+    bool cert = want[1] == 1 || (want[1] == 0 && access(MQC_TLS_CERT, F_OK) == 0);
+    bool key = want[2] == 1 || (want[2] == 0 && access(MQC_TLS_KEY, F_OK) == 0);
+    if (cert != key) { snprintf(err, en, "tlsFiles: the client certificate and its key go together"); return -1; }
+    return 0;
+}
+
+static int tls_files_apply(const int want[3], const char *text[3])
+{
+    if (mkdir(MQC_TLS_DIR, 0700) != 0 && errno != EEXIST) return -1;
+    for (size_t i = 0; i < 3; i++) {
+        if (want[i] == 1 && tag_write_file(k_tls[i].path, text[i], 0600) != 0) return -1;
+        if (want[i] == 2 && unlink(k_tls[i].path) != 0 && errno != ENOENT) return -1;
+    }
+    return 0;
+}
+
 static int get_settings(struct mg_connection *conn)
 {
     char err[256], id[MQC_ID_LEN], base[MQC_TOPIC_LEN + 80];
@@ -97,6 +160,7 @@ static int get_settings(struct mg_connection *conn)
     memcpy(s_cfg.base_topic, keep, sizeof(keep));
     json_object_object_add(d, "baseTopic", json_object_new_string(base));
     json_object_object_add(o, "defaults", d);
+    json_object_object_add(o, "tlsFiles", tls_files_json());
     json_object_object_add(o, "saved", json_object_new_boolean(saved));
     if (err[0]) json_object_object_add(o, "fileError", json_object_new_string(err));
     struct json_object *lim = json_object_new_object();
@@ -124,10 +188,17 @@ static int post_settings(struct mg_connection *conn)
             json_object_object_add(doc, "password", json_object_new_string(old.password));
     }
     char err[256];
-    if (mqc_parse(doc, &s_cfg, err, sizeof(err)) != 0) {
+    int want[3];
+    const char *text[3] = { NULL, NULL, NULL };
+    if (tls_files_check(doc, want, text, err, sizeof(err)) != 0 || mqc_parse(doc, &s_cfg, err, sizeof(err)) != 0) {
         json_object_put(doc);
         rest_reply_error(conn, 400, err);
         return 400;
+    }
+    if (tls_files_apply(want, text) != 0) {          /* text points into doc: before the put */
+        json_object_put(doc);
+        rest_reply_error(conn, 500, "cannot write the TLS files");
+        return 500;
     }
     json_object_put(doc);
     struct json_object *out = mqc_to_json(&s_cfg, true);
@@ -139,6 +210,7 @@ static int post_settings(struct mg_connection *conn)
     }
     restart_publisher();
     out = mqc_to_json(&s_cfg, false);
+    json_object_object_add(out, "tlsFiles", tls_files_json());
     rest_reply_json(conn, 200, out);
     return 200;
 }

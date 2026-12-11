@@ -8,7 +8,7 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 LAYER="$(cd "$HERE/../.." && pwd)"
 SRC="$LAYER/recipes-miniplc/mqtt-common"
 CACHE="${PLC_TEST_CACHE:-/tmp/plc-test-jsonc}"
-OUT="$(mktemp -d)"; trap 'rm -rf "$OUT"' EXIT
+OUT="${KEEP_OUT:-$(mktemp -d)}"; mkdir -p "$OUT"; [ -n "${KEEP_OUT:-}" ] || trap 'rm -rf "$OUT"' EXIT
 cd "$OUT"
 
 if [ ! -f "$CACHE/lib/libjson-c.a" ]; then
@@ -28,14 +28,14 @@ R="$LAYER/recipes-miniplc"
 MQ="$LAYER/../build/tmp/sysroots-components/x86_64/mosquitto-native/usr"
 [ -f "$MQ/include/mosquitto.h" ] || { echo "run 'bitbake mosquitto-native' first"; exit 1; }
 POOL=(-DMDCU_SHM_NAME='"/mdcu_mqtttest"' -I"$R/libmdcu-pool/files" "$R/libmdcu-pool/files/mdcu_pool.c" "$R/libmdcu-pool/files/mdcu_tag.c")
-gcc "${F[@]}" -I"$CACHE/include" -I"$R/mqtt-publisher/files" -I"$R/driver-common" -I"$MQ/include" -o mqtt-publisher \
+gcc "${F[@]}" -DMQC_TLS_DIR="\"$OUT/tls\"" -I"$CACHE/include" -I"$R/mqtt-publisher/files" -I"$R/driver-common" -I"$MQ/include" -o mqtt-publisher \
     "$R"/mqtt-publisher/files/{mqtt_publisher_main,mqtt_link,mqtt_queue,mqtt_source}.c "$SRC"/mqtt_{config,rules}.c \
     "$R/driver-common/driver_main.c" "${POOL[@]}" "$CACHE/lib/libjson-c.a" \
-    -L"$MQ/lib" -lmosquitto -Wl,-rpath,"$MQ/lib" -lpthread -lrt -lm
+    -L"$MQ/lib" -lmosquitto -Wl,-rpath,"$MQ/lib" -lssl -lcrypto -lpthread -lrt -lm
 gcc "${F[@]}" -o pool_tool "$HERE/host/pool_tool.c" "${POOL[@]}" -lpthread -lrt -lm
 gcc "${F[@]}" -I"$CACHE/include" -I"$R/mqtt-publisher/files" -I"$MQ/include" -o link_tool "$HERE/host/link_tool.c" \
     "$R"/mqtt-publisher/files/mqtt_{link,queue}.c "$SRC/mqtt_config.c" "$CACHE/lib/libjson-c.a" \
-    -L"$MQ/lib" -lmosquitto -Wl,-rpath,"$MQ/lib" -lpthread -lm
+    -L"$MQ/lib" -lmosquitto -Wl,-rpath,"$MQ/lib" -lssl -lcrypto -lpthread -lm
 rm -f /dev/shm/mdcu_mqtttest*
 
 rc=0
@@ -43,6 +43,7 @@ echo "== settings"; ./config_test "$OUT" || rc=1
 echo "== rules"; ./rules_test || rc=1
 echo "== queue"; ./queue_test || rc=1
 echo "== publisher"; python3 "$HERE/publisher_test.py" "$OUT/mqtt-publisher" "$OUT/pool_tool" "$MQ/bin" "$OUT" || rc=1
+echo "== tls"; python3 "$HERE/tls_test.py" "$OUT/mqtt-publisher" "$MQ/bin" "$OUT" || rc=1
 echo "== outage"; python3 "$HERE/outage_test.py" "$OUT/link_tool" "$MQ/bin" "$OUT" || rc=1
 rm -f /dev/shm/mdcu_mqtttest*
 [ $rc = 0 ] && echo "ALL PASS" || echo "FAILED"

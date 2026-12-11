@@ -23,6 +23,38 @@ const withKeys = (rules) => (rules || []).map((r) => ({ ...r, _key: key() }));
 const NUMERIC = (t) => t.type !== "string";
 const BITTABLE = (t) => t.type !== "string" && !t.type.startsWith("f");
 
+/* One TLS file: stored or not, replace with a .pem from this PC, or remove.
+   value: undefined keep, "" remove, { name, text } new. */
+function PemFile({ label, stored, value, onChange, accept = ".pem,.crt,.cer,.key" }) {
+  const id = useMemo(() => `pem-${label.replace(/\W/g, "")}`, [label]);
+  const pick = (ev) => {
+    const f = ev.target.files?.[0];
+    ev.target.value = "";
+    if (!f) return;
+    if (f.size > 32 * 1024) { onChange({ name: f.name, error: "bigger than 32 kB" }); return; }
+    const r = new FileReader();
+    r.onload = () => onChange({ name: f.name, text: String(r.result) });
+    r.readAsText(f);
+  };
+  let state;
+  if (value === "") state = <span className="text-warning">removed on save</span>;
+  else if (value?.error) state = <span className="text-danger">{value.name}: {value.error}</span>;
+  else if (value) state = <span className="text-info">{value.name} (saved on save)</span>;
+  else state = stored ? <span className="text-success"><i className="bi bi-check-lg" /> stored</span> : <span className="text-secondary">none</span>;
+  return (
+    <div className="d-flex align-items-center gap-2 mb-2 small">
+      <span className="text-secondary" style={{ width: 132 }}>{label}</span>
+      <span className="flex-grow-1 text-truncate">{state}</span>
+      <label className="btn btn-outline-secondary btn-sm mb-0" htmlFor={id}>Choose…</label>
+      <input id={id} type="file" accept={accept} className="d-none" onChange={pick} />
+      {(stored || value) && value !== "" && (
+        <button className="btn btn-outline-danger btn-sm" title="Remove" onClick={() => onChange(stored ? "" : undefined)}><i className="bi bi-x-lg" /></button>
+      )}
+      {value !== undefined && <button className="btn btn-link btn-sm p-0" onClick={() => onChange(undefined)}>undo</button>}
+    </div>
+  );
+}
+
 function Field({ label, children, hint, className = "mb-3" }) {
   return (
     <div className={className}>
@@ -338,6 +370,7 @@ export default function Mqtt() {
   const [savedMsg, setSavedMsg] = useState(false);
   const [password, setPassword] = useState("");
   const [clearPw, setClearPw] = useState(false);
+  const [pem, setPem] = useState({});            // ca, cert, key: see PemFile
   const [editing, setEditing] = useState(null);
 
   const load = async () => {
@@ -348,6 +381,7 @@ export default function Mqtt() {
       setDirty(false);
       setPassword("");
       setClearPw(false);
+      setPem({});
     } catch (e) {
       setLoadErr(e?.message || "no answer");
     }
@@ -384,13 +418,31 @@ export default function Mqtt() {
   const badPort = !(cfg.port >= 1 && cfg.port <= 65535);
   const badKa = !(cfg.keepAliveSec >= 5 && cfg.keepAliveSec <= 600);
   const badBase = !topicOk(cfg.baseTopic || "");
-  const canSave = (dirty || !cfg.saved) && !saving && !hostMissing && !noRules && !badPort && !badKa && !badBase;
+  const tls = cfg.tls || { enabled: false, verifyServer: true };
+  const stored = cfg.tlsFiles || {};
+  const has = (k) => (pem[k] === undefined ? !!stored[k] : pem[k] !== "" && !pem[k]?.error);
+  const pemBad = Object.values(pem).some((v) => v?.error);
+  const pairBad = has("cert") !== has("key");
+  const setTls = (k) => (ev) => {
+    const v = ev.target.checked;
+    setCfg((c) => {
+      const t = { ...(c.tls || { enabled: false, verifyServer: true }), [k]: v };
+      let port = c.port;
+      if (k === "enabled") port = v && port === 1883 ? 8883 : !v && port === 8883 ? 1883 : port;
+      return { ...c, tls: t, port };
+    });
+    setDirty(true);
+  };
+  const setPemK = (k) => (v) => { setPem((p) => ({ ...p, [k]: v })); setDirty(true); };
+  const canSave = (dirty || !cfg.saved) && !saving && !hostMissing && !noRules && !badPort && !badKa && !badBase && !pemBad && !pairBad;
 
   const onSave = async () => {
     setSaving(true);
     setSaveErr(null);
     try {
-      await saveMqttConfig(cfg, clearPw ? "" : password ? password : undefined);
+      const files = {};
+      for (const k of ["ca", "cert", "key"]) if (pem[k] !== undefined) files[k] = pem[k] === "" ? "" : pem[k].text;
+      await saveMqttConfig(cfg, clearPw ? "" : password ? password : undefined, files);
       setDirty(false);
       setSavedMsg(true);
       setTimeout(() => setSavedMsg(false), 4000);
@@ -493,13 +545,33 @@ export default function Mqtt() {
                 </Field>
               </div>
               <div className="col-4">
-                <Field label="TLS" hint="Comes with a later update">
+                <Field label="TLS" hint="Encrypted link to the broker">
                   <div className="form-check form-switch">
-                    <input className="form-check-input" type="checkbox" role="switch" disabled checked={false} readOnly />
+                    <input className="form-check-input" type="checkbox" role="switch" id="mqTls" checked={tls.enabled} onChange={setTls("enabled")} />
+                    <label className="form-check-label small" htmlFor="mqTls">{tls.enabled ? "On" : "Off"}</label>
                   </div>
                 </Field>
               </div>
             </div>
+            {tls.enabled && (
+              <div className="border rounded p-2 mb-3">
+                <div className="form-check mb-2">
+                  <input className="form-check-input" type="checkbox" id="mqVerify" checked={tls.verifyServer} onChange={setTls("verifyServer")} />
+                  <label className="form-check-label small" htmlFor="mqVerify">Check the broker certificate and host name</label>
+                </div>
+                {!tls.verifyServer && (
+                  <div className="alert alert-warning py-1 px-2 small"><i className="bi bi-shield-exclamation me-1" />
+                    Not checking: the link is encrypted, but anyone in between can pretend to be the broker. For tests only.</div>
+                )}
+                <PemFile label="CA certificate" stored={stored.ca} value={pem.ca} onChange={setPemK("ca")} />
+                <div className="form-text small mt-n1 mb-2">None: the public CAs built into the device (for a broker with a public certificate).</div>
+                <PemFile label="Client certificate" stored={stored.cert} value={pem.cert} onChange={setPemK("cert")} />
+                <PemFile label="Client key" stored={stored.key} value={pem.key} onChange={setPemK("key")} accept=".pem,.key" />
+                <div className={`form-text small ${pairBad ? "text-danger" : ""}`}>
+                  {pairBad ? "The client certificate and its key go together." : "Only if the broker asks for a client certificate. PEM files, key without a pass phrase. Never shown again after saving."}
+                </div>
+              </div>
+            )}
             <div className="d-flex align-items-center gap-2 flex-wrap">
               <button className="btn btn-primary btn-sm" disabled={!canSave} onClick={onSave}>
                 {saving && <span className="spinner-border spinner-border-sm me-1" role="status" />}Save &amp; Apply

@@ -26,6 +26,16 @@
 #include <stdint.h>
 
 #define MQC_CONFIG_FILE      "/etc/plc/mqtt.json"
+/* TLS files, mode 0600, written by plc-firmware (REST), never in the JSON:
+ * ca.pem (CA that signed the broker; none: the system store), cert.pem + key.pem
+ * (client certificate, both or neither). */
+#ifndef MQC_TLS_DIR
+#define MQC_TLS_DIR          "/etc/plc/mqtt"
+#endif
+#define MQC_TLS_CA           MQC_TLS_DIR "/ca.pem"
+#define MQC_TLS_CERT         MQC_TLS_DIR "/cert.pem"
+#define MQC_TLS_KEY          MQC_TLS_DIR "/key.pem"
+#define MQC_TLS_SYSTEM_CAS   "/etc/ssl/certs"
 
 #define MQC_MAX_RULES        16
 #define MQC_MAX_TAG_ITEMS    64      /* tag ids or "group.*" per rule */

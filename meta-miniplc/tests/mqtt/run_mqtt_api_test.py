@@ -19,6 +19,8 @@ import json
 import os
 import socket
 import subprocess
+import tempfile
+import shutil
 import sys
 import threading
 import time
@@ -92,9 +94,34 @@ HOST = os.environ.get("HOST_IP") or ssh("echo $SSH_CLIENT").split()[0]
 print(f"== Pi {PI}, broker on this PC {HOST}:{PORT}")
 
 # ---- broker and subscriber on this PC -----------------------------------------------
+# TLS (step 8): certificates made here, server certificate for this PC's address.
+TLS_PORT, MUTUAL_PORT = PORT + 7000, PORT + 7001
+CERTS = tempfile.mkdtemp(prefix="mqtt-api-certs-")
+
+
+def ossl(*a):
+    subprocess.run(["openssl", *a], check=True, capture_output=True, cwd=CERTS)
+
+
+for ca in ("good", "other"):
+    ossl("req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj", f"/CN=test CA {ca}", "-keyout", f"{ca}-ca.key",
+         "-out", f"{ca}-ca.pem")
+with open(os.path.join(CERTS, "san.ext"), "w") as f:
+    f.write(f"subjectAltName=IP:{HOST}\n")
+for n, ext in (("server", ["-extfile", "san.ext"]), ("client", [])):
+    ossl("req", "-newkey", "rsa:2048", "-nodes", "-subj", f"/CN={n}", "-keyout", f"{n}.key", "-out", f"{n}.csr")
+    ossl("x509", "-req", "-in", f"{n}.csr", "-CA", "good-ca.pem", "-CAkey", "good-ca.key", "-CAcreateserial", "-days", "2",
+         *ext, "-out", f"{n}.pem")
+ossl("genrsa", "-aes128", "-passout", "pass:x", "-out", "locked.key", "2048")
+PEM = lambda n: open(os.path.join(CERTS, n)).read()
+
 conf = "/tmp/mqtt-api-test-broker.conf"
 with open(conf, "w") as f:
-    f.write(f"listener {PORT} 0.0.0.0\nallow_anonymous true\npersistence false\n")
+    tls = f"cafile {CERTS}/good-ca.pem\ncertfile {CERTS}/server.pem\nkeyfile {CERTS}/server.key\n"
+    f.write(f"per_listener_settings true\npersistence false\n"
+            f"listener {PORT} 0.0.0.0\nallow_anonymous true\n"
+            f"listener {TLS_PORT} 0.0.0.0\nallow_anonymous true\n{tls}"
+            f"listener {MUTUAL_PORT} 0.0.0.0\nallow_anonymous true\n{tls}require_certificate true\n")
 broker = None
 
 
@@ -129,6 +156,10 @@ def subscribe():
 broker_start()
 sub = subscribe()
 saved = ssh(f"[ -e {CFG} ] && cat {CFG}")
+TLSDIR = "/etc/plc/mqtt"
+had_tls_dir = ssh(f"[ -d {TLSDIR} ] && echo yes").strip() == "yes"
+if had_tls_dir:
+    ssh(f"rm -rf /home/root/mqtt-tls.bak; cp -a {TLSDIR} /home/root/mqtt-tls.bak")
 
 try:
     print("== before any save")
@@ -222,6 +253,57 @@ try:
     time.sleep(3)
     check(status()["buffered"] == 0, "backlog sent")
 
+    print("== TLS: refused uploads")
+    tb = dict(good, port=TLS_PORT, tls={"enabled": True, "verifyServer": True})
+    for files, want in (({"ca": "hello"}, "tlsFiles.ca: not a PEM certificate"),
+                        ({"cert": PEM("client.pem")}, "tlsFiles: the client certificate and its key go together"),
+                        ({"cert": PEM("client.pem"), "key": PEM("locked.key")}, "tlsFiles.key: the key has a pass phrase"),
+                        ({"key": PEM("client.pem")}, "tlsFiles.key: not a PEM private key"),
+                        ({"ca": "x" * 40000}, "tlsFiles.ca: too big")):
+        code, r = call("/config/mqtt", dict(tb, tlsFiles=files))
+        check(code == 400 and (r or {}).get("error", "").startswith(want), f"{list(files)} -> 400 \"{(r or {}).get('error')}\"")
+    check(ssh(f"ls {TLSDIR} 2>/dev/null").strip() == "", "nothing written")
+
+    print("== TLS with our CA")
+    i0 = len(msgs)
+    code, r = call("/config/mqtt", dict(tb, tlsFiles={"ca": PEM("good-ca.pem")}))
+    check(code == 200 and r["tlsFiles"] == {"ca": True, "cert": False, "key": False} and r["tls"]["enabled"], "saved, CA stored",
+          (r or {}).get("tlsFiles"))
+    check(ssh(f"stat -c '%a %n' {TLSDIR} {TLSDIR}/ca.pem").split() == ["700", TLSDIR, "600", f"{TLSDIR}/ca.pem"], "modes 0700 / 0600")
+    st = wait_state("connected", 20)
+    check(st["state"] == "connected" and st["broker"] == f"{HOST}:{TLS_PORT}", "connected over TLS",
+          {k: st.get(k) for k in ("state", "err", "errText")})
+    time.sleep(2.5)
+    with lock:
+        got = [m for m in msgs[i0:] if m.startswith("fxapi/data/sys ")]
+    check(len(got) >= 1, f"data arrives ({len(got)})")
+    check("TLS on: CA own, checking" in ssh("tail -n 30 /var/log/mqtt-publisher.log 2>/dev/null || logread 2>/dev/null | tail -n 30"),
+          "log says TLS on, checking the broker")
+
+    print("== TLS with the wrong CA")
+    call("/config/mqtt", dict(tb, tlsFiles={"ca": PEM("other-ca.pem")}))
+    st = wait_state("error", 20)
+    check(st.get("err") == "tls" and st.get("errText") == "broker certificate not trusted: check the CA", "error in words",
+          {k: st.get(k) for k in ("state", "err", "errText")})
+    check(regs()["err"] == 4, "pool reason tls")
+
+    print("== client certificate")
+    mb = dict(tb, port=MUTUAL_PORT)
+    call("/config/mqtt", dict(mb, tlsFiles={"ca": PEM("good-ca.pem")}))
+    st = wait_state("error", 20)
+    check(st.get("err") == "tls" and "client certificate" in st.get("errText", ""), "without one: refused, in words", st.get("errText"))
+    code, r = call("/config/mqtt", dict(mb, tlsFiles={"cert": PEM("client.pem"), "key": PEM("client.key")}))
+    check(code == 200 and r["tlsFiles"] == {"ca": True, "cert": True, "key": True}, "certificate and key stored")
+    check("PRIVATE" not in json.dumps(call("/config/mqtt")[1]), "the key is never sent back")
+    st = wait_state("connected", 20)
+    check(st["state"] == "connected", "connects with it", {k: st.get(k) for k in ("state", "err", "errText")})
+
+    print("== TLS files removed")
+    code, r = call("/config/mqtt", dict(good, tlsFiles={"ca": "", "cert": "", "key": ""}))
+    check(code == 200 and r["tlsFiles"] == {"ca": False, "cert": False, "key": False}
+          and ssh(f"ls {TLSDIR}").strip() == "", "all gone", (r or {}).get("tlsFiles"))
+    check(wait_state("connected", 20)["state"] == "connected", "plain again")
+
     print("== switched off")
     call("/config/mqtt", dict(good, enabled=False))
     st = wait_state("off", 10)
@@ -232,8 +314,10 @@ finally:
         subprocess.run(SSH + [f"cat > {CFG} && chmod 600 {CFG}"], input=saved, text=True)
     else:
         ssh(f"rm -f {CFG}")
+    ssh(f"rm -rf {TLSDIR}" + (f"; mv /home/root/mqtt-tls.bak {TLSDIR}" if had_tls_dir else ""))
     ssh("/etc/init.d/mqtt-publisher restart >/dev/null 2>&1")
     print("(put the MQTT settings back)")
+    shutil.rmtree(CERTS, ignore_errors=True)
     sub.terminate()
     if broker.poll() is None:
         broker.terminate()

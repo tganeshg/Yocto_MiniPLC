@@ -467,3 +467,20 @@ bit triggers toggled by the PLC every 200 ms), a broker that drops the link ever
   and with the broker stopped (red Error, "Link lost", buffer 15 / 1024 and rising,
   sent unchanged).
 
+### Step 8: TLS, done 2026-12-11
+
+- Files in `/etc/plc/mqtt/` (0700; files 0600): `ca.pem`, `cert.pem`, `key.pem`. Sent as
+  PEM text in `tlsFiles` of `POST /api/config/mqtt` (`""` removes, left out keeps);
+  checked before anything is written (PEM markers, 32 kB, no pass phrase, certificate
+  and key together). `GET` only says which are stored; the key is never sent back.
+- No CA of our own: the system store (`/etc/ssl/certs`, ca-certificates).
+  "Check the broker" off: encrypted but not authenticated; the page warns.
+- Reasons in words, from libmosquitto's and OpenSSL's log lines (and the TLS session's
+  verify result): broker certificate not trusted, not for this host name, expired, not
+  valid yet (clock), the broker wants a client certificate, key does not match the
+  certificate, TLS against a plain port. Unusable files (certificate without key): not
+  even tried, said so.
+- The publisher links libssl/libcrypto only to read why a check failed.
+- Tests: `tls_test.py` (PC, 14 checks); `run_mqtt_api_test.py` on the Pi now 53 checks
+  with TLS to a PC broker (CA, wrong CA, client certificate, removed files).
+

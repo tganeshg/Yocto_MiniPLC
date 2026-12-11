@@ -6,6 +6,8 @@
  * (<base>/status {"online":false}, retained); every (re)connect publishes the
  * retained status and meta first, then the data queue oldest first. A clean
  * stop publishes "offline" itself. Reconnects back off 1, 2, 4 ... 60 s.
+ * TLS: files in MQC_TLS_DIR (CA, client certificate and key); failures are
+ * reported in words ("broker certificate not trusted: check the CA").
  *
  * One link per process; all calls are thread safe.
  */
@@ -18,7 +20,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define MQTT_PUBLISHER_VERSION "0.4.0"
+#define MQTT_PUBLISHER_VERSION "0.8.0"
 
 #define MQL_MAX_PAYLOAD   8192     /* bigger data messages are not sent (§7.3) */
 #define MQL_PER_PUMP      2        /* pump every 100 ms -> at most 20 messages/s */
@@ -32,7 +34,7 @@ typedef enum {
 typedef struct {
     bool      connected;
     mql_err_t err;              /* why the last attempt failed or the link dropped */
-    char      err_text[96];
+    char      err_text[160];
     uint32_t  buffered;         /* data messages not yet acknowledged */
     uint64_t  sent;             /* data messages acknowledged */
     uint64_t  dropped;          /* overwritten because the queue was full */
