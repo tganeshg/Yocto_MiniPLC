@@ -1,14 +1,25 @@
 /*
  * mqtt-publisher --- FlexiDon iX MQTT connector (design 03).
  *
- * Step 0 skeleton: proves the recipe, the libmosquitto link and the path to a
- * broker. Rules, tags, ring buffer and status come in steps 1 to 4.
+ * Reads /etc/plc/mqtt.json once at start (plc-firmware restarts the service
+ * after a save). Every 100 ms it samples the rules' triggers and builds a data
+ * message when a rule fires; mqtt_link sends them on its own thread.
  *
+ *   mqtt-publisher                    service (supervisor + worker, driver_main)
+ *   mqtt-publisher --config FILE      the same with another settings file (tests)
  *   mqtt-publisher --version
- *   mqtt-publisher --hello HOST [PORT] [BASE]   connect, publish one retained
- *                                               <BASE>/status, wait for the ack
+ *   mqtt-publisher --hello HOST [PORT] [BASE]   one retained status message, then exit
  */
+#define _GNU_SOURCE
+#include "driver_main.h"
+#include "mqtt_config.h"
+#include "mqtt_link.h"
+#include "mqtt_rules.h"
+#include "mqtt_source.h"
+
+#include <mdcu_pool.h>
 #include <mosquitto.h>
+#include <json-c/json.h>
 
 #include <errno.h>
 #include <stdio.h>
@@ -17,8 +28,253 @@
 #include <time.h>
 #include <unistd.h>
 
-#define MQTT_PUBLISHER_VERSION "0.1.0"
+#define TICK_MS 100
+#define CLOCK_SET_MS 978307200000LL     /* 2001-01-01: earlier means the clock was never set */
 
+typedef struct {
+    mqc_rule_t     *cfg;
+    char            topic[MQC_TOPIC_LEN * 2];
+    mqs_rule_t      src;
+    mqr_period_t    period;
+    mqr_bit_t       bit;
+    mqr_range_t     range;
+    mqr_limit_t     limit;
+    struct json_object *held_cause;    /* a trigger waiting for the once-per-second limit */
+    uint64_t        fired, suppressed;
+} rule_rt_t;
+
+static const char  *g_config_path = MQC_CONFIG_FILE;
+static mqc_config_t g_cfg;
+static rule_rt_t    g_rules[MQC_MAX_RULES];
+static bool         g_on;
+static uint32_t     g_gen;
+static uint64_t     g_seq;
+static char         g_base[MQC_TOPIC_LEN + 80];
+static mql_status_t g_last;
+
+static int64_t clock_ms(clockid_t c)
+{
+    struct timespec t;
+    clock_gettime(c, &t);
+    return (int64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000;
+}
+
+/* 47.078, not 47.078000000000003 (same as the values) */
+static struct json_object *num(double v)
+{
+    char b[32];
+    snprintf(b, sizeof(b), "%.12g", v);
+    return json_object_new_double_s(v, b);
+}
+
+static const char *ref_name(const mqc_ref_t *r, char *buf, size_t n)
+{
+    if (r->reg >= 0) snprintf(buf, n, "R%d", r->reg);
+    else snprintf(buf, n, "%s", r->tag);
+    return buf;
+}
+
+/* ---- meta ------------------------------------------------------------------ */
+
+static void add_meta_tag(struct json_object *tags, const mqs_tag_t *t)
+{
+    struct json_object *m = mqs_tag_meta(t);
+    if (!m) return;
+    const char *id = json_object_get_string(json_object_object_get(m, "id"));
+    for (size_t i = 0; i < json_object_array_length(tags); i++)
+        if (!strcmp(id, json_object_get_string(json_object_object_get(json_object_array_get_idx(tags, i), "id")))) {
+            json_object_put(m);
+            return;
+        }
+    json_object_array_add(tags, m);
+}
+
+static void publish_meta(void)
+{
+    struct json_object *o = json_object_new_object(), *tags = json_object_new_array();
+    struct json_object *all = mqc_to_json(&g_cfg, false), *rules;
+    int64_t now = clock_ms(CLOCK_REALTIME);
+    json_object_object_add(o, "ts", now >= CLOCK_SET_MS ? json_object_new_int64(now) : NULL);
+    json_object_object_add(o, "fw", json_object_new_string(MQTT_PUBLISHER_VERSION));
+    for (uint32_t i = 0; i < g_cfg.n_rules; i++) {
+        if (!g_rules[i].cfg->enabled) continue;
+        add_meta_tag(tags, &g_rules[i].src.ref_tag);
+        for (uint32_t k = 0; k < g_rules[i].src.n_data; k++) add_meta_tag(tags, &g_rules[i].src.data[k]);
+    }
+    json_object_object_add(o, "tags", tags);
+    rules = json_object_get(json_object_object_get(all, "rules"));
+    for (uint32_t i = 0; i < g_cfg.n_rules; i++)
+        json_object_object_add(json_object_array_get_idx(rules, i), "fullTopic", json_object_new_string(g_rules[i].topic));
+    json_object_object_add(o, "rules", rules);
+    json_object_put(all);
+    mql_set_meta(json_object_to_json_string_ext(o, JSON_C_TO_STRING_PLAIN));
+    json_object_put(o);
+}
+
+static void resolve_all(void)
+{
+    g_gen = mqs_generation();
+    for (uint32_t i = 0; i < g_cfg.n_rules; i++) {
+        mqs_resolve(g_rules[i].cfg, &g_rules[i].src);
+        rule_rt_t *r = &g_rules[i];
+        if (r->src.n_wanted > r->src.n_data)
+            fprintf(stderr, "[MQTT] rule %s: %u tags match, only the first %u are published\n",
+                    r->cfg->name, r->src.n_wanted, r->src.n_data);
+        if (r->cfg->method != MQC_PERIODIC && r->src.ref_tag.found == false &&
+            (r->cfg->method == MQC_BIT ? r->cfg->trigger.reg : r->cfg->control.reg) < 0)
+            fprintf(stderr, "[MQTT] rule %s: tag %s does not exist (yet); the rule waits\n", r->cfg->name,
+                    r->cfg->method == MQC_BIT ? r->cfg->trigger.tag : r->cfg->control.tag);
+    }
+}
+
+/* ---- data messages ------------------------------------------------------------ */
+
+static void send_data(rule_rt_t *r, struct json_object *cause, uint32_t suppressed)
+{
+    struct json_object *o = json_object_new_object();
+    int64_t now = clock_ms(CLOCK_REALTIME);
+    json_object_object_add(o, "ts", now >= CLOCK_SET_MS ? json_object_new_int64(now) : NULL);
+    json_object_object_add(o, "seq", json_object_new_int64((int64_t)++g_seq));
+    json_object_object_add(o, "rule", json_object_new_string(r->cfg->name));
+    if (suppressed) json_object_object_add(cause, "suppressed", json_object_new_int64(suppressed));
+    json_object_object_add(o, "cause", cause);
+    json_object_object_add(o, "values", mqs_values_json(&r->src));
+    struct json_object *regs = mqs_registers_json(r->cfg);
+    if (regs) json_object_object_add(o, "registers", regs);
+    const char *s = json_object_to_json_string_ext(o, JSON_C_TO_STRING_PLAIN);
+    size_t len = strlen(s);
+    if (mql_push(r->topic, s, len) < 0 && len > MQL_MAX_PAYLOAD)
+        fprintf(stderr, "[MQTT] rule %s: message of %zu bytes is over %d, not sent\n", r->cfg->name, len, MQL_MAX_PAYLOAD);
+    r->fired++;
+    r->suppressed += suppressed;
+    json_object_put(o);
+}
+
+/* An event rule triggered: send now, or hold it for the once-per-second limit. */
+static void trigger(rule_rt_t *r, struct json_object *cause, int64_t mono)
+{
+    if (mqr_limit_offer(&r->limit, mono)) {
+        send_data(r, cause, 0);
+    } else {
+        if (r->held_cause) json_object_put(r->held_cause);
+        r->held_cause = cause;                /* the latest state wins */
+    }
+}
+
+static void sample_rule(rule_rt_t *r, int64_t wall, int64_t mono)
+{
+    const mqc_rule_t *c = r->cfg;
+    char nm[MQC_TAG_LEN];
+    switch (c->method) {
+    case MQC_PERIODIC:
+        if (mqr_period_due(&r->period, c->align ? wall : mono, c->period_s, c->align)) {
+            struct json_object *cause = json_object_new_object();
+            json_object_object_add(cause, "method", json_object_new_string("periodic"));
+            json_object_object_add(cause, "periodSec", json_object_new_int((int)c->period_s));
+            send_data(r, cause, 0);
+        }
+        return;
+    case MQC_BIT: {
+        bool v = false, good = mqs_read_bit(&c->trigger, &r->src.ref_tag, &v);
+        int edge = mqr_bit_sample(&r->bit, good, v, c->edge);
+        if (edge) {
+            struct json_object *cause = json_object_new_object();
+            json_object_object_add(cause, "method", json_object_new_string("bit"));
+            json_object_object_add(cause, "trigger", json_object_new_string(ref_name(&c->trigger, nm, sizeof(nm))));
+            if (c->trigger.bit >= 0) json_object_object_add(cause, "bit", json_object_new_int(c->trigger.bit));
+            json_object_object_add(cause, "edge", json_object_new_string(edge == MQC_EDGE_RISING ? "rising" : "falling"));
+            trigger(r, cause, mono);
+        }
+        break;
+    }
+    case MQC_LEAVE_RANGE:
+    case MQC_ENTER_RANGE: {
+        double v = 0;
+        bool good = mqs_read_number(&c->control, &r->src.ref_tag, &v);
+        mqr_range_ev_t ev = mqr_range_sample(&r->range, c->method, c->low, c->high, c->hysteresis, good, v);
+        if (ev.fire) {
+            struct json_object *cause = json_object_new_object();
+            json_object_object_add(cause, "method", json_object_new_string(mqc_method_name(c->method)));
+            json_object_object_add(cause, "control", json_object_new_string(ref_name(&c->control, nm, sizeof(nm))));
+            json_object_object_add(cause, "value", num(v));
+            json_object_object_add(cause, "low", num(c->low));
+            json_object_object_add(cause, "high", num(c->high));
+            json_object_object_add(cause, "side", json_object_new_string(mqr_zone_name(ev.zone)));
+            if (ev.at_start) json_object_object_add(cause, "start", json_object_new_boolean(true));
+            trigger(r, cause, mono);
+        }
+        break;
+    }
+    }
+    uint32_t sup = 0;
+    if (r->held_cause && mqr_limit_tick(&r->limit, mono, &sup)) {
+        send_data(r, r->held_cause, sup);
+        r->held_cause = NULL;
+    }
+}
+
+/* ---- service ---------------------------------------------------------------- */
+
+static void log_status_changes(void)
+{
+    mql_status_t s;
+    mql_status(&s);
+    if (s.dropped > g_last.dropped)
+        fprintf(stderr, "[MQTT] queue full: %llu oldest messages dropped so far\n", (unsigned long long)s.dropped);
+    g_last = s;
+}
+
+static void init(void)
+{
+    char err[256], id[MQC_ID_LEN];
+    if (mqc_load(g_config_path, &g_cfg, err, sizeof(err)) != 0)
+        fprintf(stderr, "[MQTT] settings not usable, staying off: %s\n", err);
+    if (!g_cfg.enabled) {
+        fprintf(stderr, "[MQTT] MQTT is off\n");
+        return;
+    }
+    mqc_client_id(&g_cfg, id, sizeof(id));
+    mqc_base_topic(&g_cfg, g_base, sizeof(g_base));
+    memset(g_rules, 0, sizeof(g_rules));
+    for (uint32_t i = 0; i < g_cfg.n_rules; i++) {
+        g_rules[i].cfg = &g_cfg.rules[i];
+        mqc_rule_topic(&g_cfg, &g_cfg.rules[i], g_rules[i].topic, sizeof(g_rules[i].topic));
+    }
+    resolve_all();
+    if (mql_start(&g_cfg, id, g_base) != 0) {
+        fprintf(stderr, "[MQTT] cannot start the link\n");
+        return;
+    }
+    publish_meta();
+    g_on = true;
+    fprintf(stderr, "[MQTT] publishing to %s:%u as %s, base topic %s, %u rules\n",
+            g_cfg.host, g_cfg.port, id, g_base, g_cfg.n_rules);
+}
+
+static void tick(void)
+{
+    if (!g_on) return;
+    if (mqs_generation() != g_gen) {             /* tag table republished */
+        resolve_all();
+        publish_meta();
+    }
+    int64_t wall = clock_ms(CLOCK_REALTIME), mono = clock_ms(CLOCK_MONOTONIC);
+    for (uint32_t i = 0; i < g_cfg.n_rules; i++)
+        if (g_rules[i].cfg->enabled) sample_rule(&g_rules[i], wall, mono);
+    mql_pump();
+    log_status_changes();
+}
+
+static void deinit(void)
+{
+    if (!g_on) return;
+    mql_stop();
+    for (uint32_t i = 0; i < g_cfg.n_rules; i++)
+        if (g_rules[i].held_cause) json_object_put(g_rules[i].held_cause);
+    g_on = false;
+}
+
+/* ---- step-0 check: one message, then exit ------------------------------------------ */
 static int g_acked;
 static int g_conn_rc = -1;
 
@@ -94,7 +350,12 @@ int main(int argc, char **argv)
         mosquitto_lib_cleanup();
         return r;
     }
-    fprintf(stderr, "usage: %s --version | --hello HOST [PORT] [BASE]\n"
-                    "(step 0 skeleton: the service mode comes with step 2)\n", argv[0]);
-    return 2;
+    if (argc >= 3 && !strcmp(argv[1], "--config")) {
+        g_config_path = argv[2];
+    } else if (argc >= 2) {
+        fprintf(stderr, "usage: %s [--config FILE] | --version | --hello HOST [PORT] [BASE]\n", argv[0]);
+        return 2;
+    }
+    static const driver_t drv = { "MQTT", init, tick, deinit, TICK_MS };
+    return driver_main(&drv);
 }

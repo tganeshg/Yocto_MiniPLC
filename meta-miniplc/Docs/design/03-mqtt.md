@@ -198,7 +198,7 @@ is a second encoder, not a new publisher.
     "meter1.current_l1": { "v": 4.12,  "q": "stale", "age": 12000 },
     "meter1.energy_imp": { "v": null,  "q": "bad", "reason": "no-connection" }
   },
-  "registers": { "start": 6000, "words": [12, 0, 65535] }
+  "registers": [ { "start": 6000, "words": [12, 0, 65535] } ]
 }
 ```
 
@@ -209,7 +209,7 @@ is a second encoder, not a new publisher.
   when §6.6 flooding applied.
 - `v` is the scaled value (as `/api/tags/values`), `null` if the tag never had one.
   A bad or stale tag keeps its last value with `q` saying so (design 01, Q5).
-- `registers`: raw 16-bit words, only if the rule has register ranges. Registers
+- `registers`: one entry per range, raw 16-bit words, only if the rule has register ranges. Registers
   have no quality; prefer tags where one exists.
 - If the clock has never been set (epoch before 2001), `ts` is `null` and the status
   shows "clock not set". NTP is already on the device.
@@ -348,4 +348,36 @@ bit triggers toggled by the PLC every 200 ms), a broker that drops the link ever
 - **Added:** a period on a whole boundary at start publishes at once (aligned rule
   started at exactly :00); otherwise the first periodic publish is at the first
   boundary after start, as §6.1 says.
+
+### Step 2: the publisher, done 2026-12-11
+
+- `mqtt-publisher` runs under the same supervisor as the other drivers
+  (`driver_main`, which got an optional tick period: 100 ms here, the pollers keep
+  250 ms). libmosquitto runs on **its own network thread** (`mqtt_link.c`), so DNS,
+  connect timeouts or a dead broker never delay rule sampling; the main loop only
+  samples, builds messages and hands them over.
+- Every data message goes through the 1024-entry queue (`mqtt_queue.c`) and leaves
+  it only when the broker acknowledges it; this is the buffer of §7.3, built now so
+  nothing bypasses it. Step 3 tests outages, backlog and drops.
+- `tests/mqtt/publisher_test.py` (in `run_host_test.sh`): the real publisher against
+  the test broker with a test pool, 52 checks, under sanitizers: status and last
+  will, retained meta (units, types, full topics, no password), periodic aligned to
+  whole seconds and 1 s apart, `seq`, good / stale / bad with reason and last value,
+  text and array tags, register ranges, bit triggers (tag both edges, register bit
+  rising only), leave and enter range (limits, once only, start), a float trigger
+  that never fires, the once-per-second limit (8 edges in 1 s: 3 messages, the rest
+  counted, last state kept), a republished tag table (new tag in meta and data), a
+  killed worker (will "offline", restart, publishing again) and a clean stop
+  (publishes "offline" itself). Stable over three runs.
+- On the Pi against the PC broker: real `sys`, `plc`, `io` tags and pool registers
+  arrived; the range rule fired at start (CPU 47 °C above a 40 limit). About 6 % CPU
+  with 6 rules (4 messages/s plus events). PLC lateness over 60 s with the publisher:
+  nothing above 300 µs, the same as 60 s without it.
+- **Different:** `registers` is a list (one entry per range), not one object; meta
+  also carries `fw` and each rule's `fullTopic`.
+- **Found, not caused by MQTT:** `run_jitter_test.py` in its default mode runs its
+  probe at priority 80 while the real PLC keeps running at priority 80, so each run
+  makes the real PLC start up to about 1.3 ms late (the PLC records lateness also in
+  Stop). Two runs earlier on 2026-12-11 left about 6,000 such scans in the PLC
+  statistics. Fix proposed separately: stop plc-runtime during the probe runs.
 

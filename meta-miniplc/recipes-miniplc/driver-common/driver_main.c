@@ -50,7 +50,8 @@ static int worker_main(const driver_t *drv)
     drv->init();
     fprintf(stderr, "[%s] poller started\n", drv->name);
 
-    const struct timespec tick = { .tv_sec = 0, .tv_nsec = 250 * 1000 * 1000 };
+    unsigned ms = drv->tick_ms ? drv->tick_ms : 250;
+    const struct timespec tick = { .tv_sec = ms / 1000, .tv_nsec = (long)(ms % 1000) * 1000 * 1000 };
     while (!driver_stop) {
         drv->tick();
         nanosleep(&tick, NULL);

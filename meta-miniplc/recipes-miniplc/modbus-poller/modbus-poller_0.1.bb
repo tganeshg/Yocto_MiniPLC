@@ -1,7 +1,7 @@
 SUMMARY = "FlexiDon iX Modbus master (standalone process)"
 DESCRIPTION = "Polls Modbus TCP / RTU devices and stores the values as tags, \
 plus link status, in the shared register pool."
-PR = "r0"
+PR = "r1"
 LICENSE = "MIT"
 LIC_FILES_CHKSUM = "file://${COMMON_LICENSE_DIR}/MIT;md5=0835ade698e0bcf8506ecda2f7b4f302"
 

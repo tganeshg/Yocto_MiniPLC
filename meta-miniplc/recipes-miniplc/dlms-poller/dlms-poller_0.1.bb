@@ -3,7 +3,7 @@ DESCRIPTION = "Polls DLMS/COSEM smart meters and mirrors the values + status \
 into the shared register pool. Runs as its own process so the Gurux.DLMS.c \
 (GPL-2.0) dependency stays isolated from the MIT HMI, which reads the results \
 from the pool and never links Gurux."
-PR = "r3"
+PR = "r4"
 
 # This binary links gurux-dlms (GPL-2.0-only), so the combined work is GPLv2.
 # The recipe/glue here is MIT like the rest of the layer.

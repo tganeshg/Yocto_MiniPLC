@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# MQTT tests on this PC, no Pi needed (design 03, step 1 onwards): settings
-# parser and checks, and when publish rules fire. Builds json-c from the BitBake
-# download (same cache as the PLC host test).
+# MQTT tests on this PC, no Pi needed (design 03): settings parser and checks,
+# when publish rules fire, and the real mqtt-publisher against the test broker
+# with a test pool. Builds json-c from the BitBake download (same cache as the
+# PLC host test); needs `bitbake mosquitto-native` once.
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 LAYER="$(cd "$HERE/../.." && pwd)"
@@ -22,8 +23,21 @@ gcc "${F[@]}" -I"$CACHE/include" -DMQC_MAC_FILE="\"$OUT/mac\"" -o config_test "$
     "$CACHE/lib/libjson-c.a" -lm
 gcc "${F[@]}" -I"$CACHE/include" -o rules_test "$HERE/host/mqtt_rules_test.c" "$SRC/mqtt_rules.c" -lm
 
+R="$LAYER/recipes-miniplc"
+MQ="$LAYER/../build/tmp/sysroots-components/x86_64/mosquitto-native/usr"
+[ -f "$MQ/include/mosquitto.h" ] || { echo "run 'bitbake mosquitto-native' first"; exit 1; }
+POOL=(-DMDCU_SHM_NAME='"/mdcu_mqtttest"' -I"$R/libmdcu-pool/files" "$R/libmdcu-pool/files/mdcu_pool.c" "$R/libmdcu-pool/files/mdcu_tag.c")
+gcc "${F[@]}" -I"$CACHE/include" -I"$R/mqtt-publisher/files" -I"$R/driver-common" -I"$MQ/include" -o mqtt-publisher \
+    "$R"/mqtt-publisher/files/{mqtt_publisher_main,mqtt_link,mqtt_queue,mqtt_source}.c "$SRC"/mqtt_{config,rules}.c \
+    "$R/driver-common/driver_main.c" "${POOL[@]}" "$CACHE/lib/libjson-c.a" \
+    -L"$MQ/lib" -lmosquitto -Wl,-rpath,"$MQ/lib" -lpthread -lrt -lm
+gcc "${F[@]}" -o pool_tool "$HERE/host/pool_tool.c" "${POOL[@]}" -lpthread -lrt -lm
+rm -f /dev/shm/mdcu_mqtttest*
+
 rc=0
 echo "== settings"; ./config_test "$OUT" || rc=1
 echo "== rules"; ./rules_test || rc=1
+echo "== publisher"; python3 "$HERE/publisher_test.py" "$OUT/mqtt-publisher" "$OUT/pool_tool" "$MQ/bin" "$OUT" || rc=1
+rm -f /dev/shm/mdcu_mqtttest*
 [ $rc = 0 ] && echo "ALL PASS" || echo "FAILED"
 exit $rc

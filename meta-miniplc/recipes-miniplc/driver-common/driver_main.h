@@ -10,8 +10,9 @@
 typedef struct {
     const char *name;          /* log prefix, "DLMS" */
     void (*init)(void);        /* in the worker, with the register pool open */
-    void (*tick)(void);        /* every 250 ms; may block while talking to a device */
+    void (*tick)(void);        /* every tick_ms (default 250 ms); may block while talking to a device */
     void (*deinit)(void);      /* clean stop */
+    unsigned tick_ms;          /* 0 = 250 ms */
 } driver_t;
 
 /* Set in the worker when it has been asked to stop. Long loops check it. */
