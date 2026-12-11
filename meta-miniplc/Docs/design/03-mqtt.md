@@ -1,0 +1,313 @@
+# Design 03: MQTT publisher (north-bound, JSON first)
+
+| | |
+|---|---|
+| Status | **APPROVED 2026-12-11**, all twelve recommendations in §12 accepted. Screens (web and HMI) are part of the delivery, steps 6 and 7 |
+| Builds on | Design 01 (tags) and 02 (PLC, timing gate), `feature/plc` at `dd3a014` |
+| Agreed 2026-12-11 | JSON first, Sparkplug B next; any standard broker; publish only; 1024 entries kept in a ring buffer while the broker is unreachable; four publish methods: periodic, bit trigger, value leaves a range, value enters a range (§6) |
+| Not in scope | Sparkplug B (next design), writes from MQTT, a broker on the device, cloud-specific setups (AWS IoT Core, Azure IoT Hub), history on the SD card |
+
+## 1. Goal
+
+Publish the device's tags and registers to a customer's MQTT broker, so a SCADA,
+Node-RED, Grafana or Unified Namespace sees DLMS, Modbus, PLC, I/O and system
+values with unit, quality and time, either on a fixed period or when something
+happens.
+
+Done means:
+
+1. The user enters broker, port, login and (optionally) TLS on a web page, defines
+   what to publish and when, saves, and messages appear on the broker.
+2. Each publish rule has one of four methods: **periodic**, **bit trigger**,
+   **value leaves a range**, **value enters a range** (§6).
+3. Every value is published with its quality. A bad or stale tag is never sent as good.
+4. A broker outage of up to 1024 messages loses nothing: after reconnecting, the backlog
+   is sent oldest first with its original timestamps. Beyond that the oldest are dropped
+   and counted.
+5. When the device or the publisher dies, the broker tells subscribers (retained
+   `offline` status, last will).
+6. The web page, the web Overview and the touchscreen show the real MQTT state.
+7. The PLC timing gate still passes (§8).
+
+## 2. Requirements
+
+| # | Requirement | Source |
+|---|---|---|
+| R1 | Publish to a standard MQTT 3.1.1 broker | user 2026-12-11 |
+| R2 | JSON payload now; Sparkplug B next without redoing the publisher | user, `requirement.docx` §5.2 and §6.2 |
+| R3 | Publish only; nothing on MQTT can change the device | user |
+| R4 | Keep 1024 entries in a ring buffer while the broker is unreachable | user |
+| R5 | Periodic publish, 1 s to 3600 s | user |
+| R6 | Publish once on a trigger bit: 0 to 1, 1 to 0, or both, configurable | user |
+| R7 | Publish once when a control value goes below a low limit or above a high limit | user |
+| R8 | Publish once when a control value comes back between the low and high limit | user |
+| R9 | What is published: a tag, a set of tags, a register or a range of registers | user |
+| R10 | Login with user and password; TLS with server check and optional client certificate | broker practice |
+| R11 | Value + quality + time, never a value without its quality | design 01 |
+| R12 | One process per connector; a crash does not touch other processes | design 01 (decision D) |
+| R13 | Does not delay the PLC scan | design 02 §4.4 |
+
+## 3. What exists today
+
+| Finding | Where | Effect |
+|---|---|---|
+| MQTT tiles are fixed text ("Connected") | web `Overview.jsx` `PLACEHOLDER_PROTOCOLS`, HMI `menu.c` protocol row and IoT tab | Shows a connection that does not exist; replace |
+| Web menu entry `IoT > MQTT` exists, page is a placeholder | `web/src/layout/navModel.js` | The page goes there |
+| `libmosquitto` 2.0.20, `mosquitto_pub/sub` and OpenSSL 3 are **already on the Pi** | `packagegroup-rpi-test.bbappend` (mosquitto-clients) | No new download, no new space on the device |
+| Mosquitto source is already in `build/downloads` | `mosquitto-2.0.20.tar.gz` | A broker for host tests can be built as `mosquitto-native`, no download |
+| No broker on the PC (only `mosquitto_sub`) | host | Tests use `mosquitto-native` (§10) |
+| 29 tags in 5 groups: `sys` 4, `io` 8, `plc` 9, `meter1` 4, `modbus1` 4 | `GET /api/tags` | Group = text before the first dot |
+| Status registers: SYS+42..49 and SYS+62.. are free | `mdcu_regmap.h` | MQTT status goes there, like DLMS and Modbus |
+| Root file system: 80.8 MB free | `df` on the Pi | The publisher adds about 60 kB |
+
+## 4. Parts
+
+```
+                               /etc/plc/mqtt.json (0600) + /etc/plc/mqtt/*.pem
+ web IoT > MQTT  ──REST──►  plc-firmware ──writes, validates──┘   │ restart
+                              GET /api/config/mqtt[/status]          ▼
+ tag table + pool  ─────────────────────────────────────►  mqtt-publisher (new, own process)
+ (libmdcu-pool, read only)                                   │  libmosquitto, normal priority
+                                                             │  rules: periodic / bit / range
+                                                             │  ring buffer 1024 (RAM)
+ HMI IoT tab, Overview  ◄── MDCU_SYS_MQT_* (pool) ◄──────────┤
+                                                             ▼
+                                                     customer's MQTT broker
+```
+
+| Part | New or changed | What it does |
+|---|---|---|
+| `mqtt-publisher` recipe, `/usr/bin/mqtt-publisher` | new | Checks the rules, reads tags and registers, builds JSON, keeps the ring buffer, talks to the broker, writes its status to the pool. The only binary that links libmosquitto (same rule as libmodbus and Gurux) |
+| `mqtt-common/mqtt_config.{c,h}`, `mqtt_rules.{c,h}` | new | Parses and checks `mqtt.json`; the trigger logic of §6 as pure functions (no I/O), so the host test drives it with made-up samples. Shared by the publisher and plc-firmware, like `dlms-common` |
+| `plc-firmware` | changed | `GET/POST /api/config/mqtt`, `GET /api/config/mqtt/status`; writes the file, restarts the publisher. Password and key are never sent back (`passwordSet`, `keySet`) |
+| `libmdcu-pool` `mdcu_regmap.h` | changed | `MDCU_SYS_MQT_*` status registers (§7.4). Shared layout change: bump `MDCU_VERSION`, rebuild all users |
+| web `IoT > MQTT` page, Overview tile | changed | Settings, rule editor, topic preview, live status |
+| HMI IoT tab, Overview row | changed | Real state from the pool via a small `mqtt_view.c`, never by linking libmosquitto |
+| `packagegroup-miniplc` | changed | Adds `mqtt-publisher` (pulls `libmosquitto1`) |
+
+The publisher runs at **normal priority** (nice 0), in the init order after
+plc-firmware. It is not enabled until the user switches MQTT on.
+
+## 5. Connection settings (`/etc/plc/mqtt.json`, mode 0600)
+
+| Field | Default | Check |
+|---|---|---|
+| `enabled` | `false` | |
+| `host`, `port` | `""`, 1883 (8883 with TLS) | host required when enabled; port 1..65535 |
+| `clientId` | `flexidon-<last 6 of MAC>` e.g. `flexidon-801acf` | 1..64 printable, no spaces |
+| `username`, `password` | empty | password write-only |
+| `keepAliveSec` | 30 | 5..600 |
+| `tls.enabled`, `tls.verifyServer` | `false`, `true` | verifyServer off only with an explicit warning on the page |
+| `tls.caPem`, `tls.certPem`, `tls.keyPem` | none | stored as files in `/etc/plc/mqtt/`, mode 0600; key write-only |
+| `baseTopic` | `flexidon/<clientId>` | no `+`, `#`, no leading or trailing `/` |
+| `qos` | 1 | 0 or 1 |
+| `rules` | §6.5 | 1..16 rules |
+
+## 6. Publish rules
+
+A **rule** says *what* to publish and *when*. Up to 16 rules; each one has its own
+topic and is switched on or off on its own.
+
+| Field | Meaning | Check |
+|---|---|---|
+| `name` | e.g. `energy`, `alarm_door` | 1..32 of `a-z 0-9 _ -`, unique; becomes the topic `<base>/data/<name>` unless `topic` is set |
+| `topic` | optional own topic under `<base>/` | as `baseTopic` |
+| `enabled` | on or off | |
+| `data` | what to publish: a list of **tag ids**, **whole groups** (`meter1.*`) and **register ranges** (`R6000` count 10) | at least one item; max 64 tags and 256 registers per rule; message under 8 kB |
+| `method` | `periodic`, `bit`, `leave_range`, `enter_range` | below |
+
+### 6.1 Periodic
+
+| Field | Range |
+|---|---|
+| `periodSec` | **1..3600** |
+| `align` | `true`: publish on whole multiples of the period on the clock (every 60 s at :00, every 900 s at :00 :15 :30 :45), as meters and DCUs do. `false`: from when the publisher started |
+
+Missed periods (e.g. the clock jumped after NTP sync) are not sent twice: the next
+period simply follows.
+
+### 6.2 Bit trigger
+
+| Field | Meaning |
+|---|---|
+| `trigger` | a **bool tag** (`io.di1`, a PLC tag), **one bit of an integer tag** (`modbus1.status` bit 3), or **one bit of a register** (`R6100` bit 0) |
+| `edge` | `rising` (0 to 1), `falling` (1 to 0) or `both` |
+
+One publish per edge. The message says which edge (§7.2).
+
+### 6.3 Value leaves a range
+
+| Field | Meaning |
+|---|---|
+| `control` | a numeric tag or a register (u16, or i16, u32, i32, f32 over two registers) |
+| `low`, `high` | e.g. 20 and 100; `low` < `high` |
+| `hysteresis` | optional, default 0 (§6.6) |
+
+Publish **once** when the control value goes from inside the range to **below
+`low`** or **above `high`**. No further publish while it stays outside, even if it
+jumps from below `low` straight to above `high`. The rule fires again only after
+the value has come back inside.
+
+### 6.4 Value enters a range
+
+The same fields as §6.3. Publish **once** when the control value goes from outside
+the range to **between `low` and `high`**. No further publish while it stays inside.
+The rule fires again only after the value has been outside.
+
+### 6.5 Default rules
+
+When MQTT is switched on for the first time: one periodic rule per tag group that
+exists (`sys`, `io`, `plc`, `meter1`, `modbus1`), every 10 s, aligned, each on
+`<base>/data/<group>`. The user edits, removes or adds rules from there.
+
+### 6.6 Exact behaviour (one place, tested in `mqtt_rules`)
+
+| Topic | Rule |
+|---|---|
+| Inside / outside | **Inside** = `low ≤ v ≤ high`. **Outside** = `v < low` or `v > high`. With 20 and 100: 19.9 is outside, 20 is inside, 100 is inside, 100.1 is outside |
+| Hysteresis `h` | To count as having *left*, the value must pass `low − h` or `high + h`; to count as *back inside*, it must be within `low + h .. high − h`. Stops a value that hovers at 100.0 / 100.1 from publishing every second. Default 0 = exactly as asked |
+| Sampling | Triggers are checked **every 100 ms**. A bit pulse shorter than about 100 ms can be missed; a PLC should hold a trigger bit for at least 200 ms (or latch it and reset it later). Drivers update their tags slower than that anyway (Modbus, DLMS poll period) |
+| Quality | An edge or crossing counts only between **two good samples** of the control value. If it turns bad or stale, the rule waits; when good again, the new value is the starting point and nothing is published for the gap. So a meter reconnecting does not send a false alarm |
+| Start | After start, saving the settings or the control value turning good again, the first good value is the starting point. For `leave_range` / `enter_range`: **if the first value already meets the condition, publish once** (the subscriber learns the current situation). For `bit`: nothing until a real edge |
+| Flooding | At most **one publish per second per event rule**. Further triggers within that second are counted (`suppressed` in the message and on the status page), and the last state is published at the end of the second, so the final state is never lost |
+| Order | Event messages and periodic messages share the same queue and buffer, in the order they were made |
+
+## 7. On the wire
+
+### 7.1 Topics (JSON mode)
+
+| Topic | Retained | When | Payload |
+|---|---|---|---|
+| `<base>/status` | yes | on connect; last will on loss | `{"online":true,"fw":"1.1.0","ts":...}`; will: `{"online":false}` |
+| `<base>/meta` | yes | on connect and when tags or rules change | every tag used by a rule: id, label, type, unit, access, description; and each rule's name, method and limits |
+| `<base>/data/<rule>` | no | as the rule's method says | values, below |
+
+`meta` plays the part of a Sparkplug birth certificate, so the Sparkplug mode later
+is a second encoder, not a new publisher.
+
+### 7.2 Data message
+
+```json
+{
+  "ts": 1796976687021,
+  "seq": 4711,
+  "rule": "alarm_level",
+  "cause": { "method": "leave_range", "control": "modbus1.level", "value": 104.2, "low": 20, "high": 100, "side": "high" },
+  "values": {
+    "meter1.voltage_l1": { "v": 231.4, "q": "good" },
+    "meter1.current_l1": { "v": 4.12,  "q": "stale", "age": 12000 },
+    "meter1.energy_imp": { "v": null,  "q": "bad", "reason": "no-connection" }
+  },
+  "registers": { "start": 6000, "words": [12, 0, 65535] }
+}
+```
+
+- `ts`: milliseconds UTC when the values were read. `seq` counts messages over all
+  rules, so a subscriber can see gaps.
+- `cause`: `{"method":"periodic"}`, `{"method":"bit","trigger":"io.di1","edge":"rising"}`,
+  or as above with `side` `low` / `high` (leave) or `inside` (enter). `suppressed: n`
+  when §6.6 flooding applied.
+- `v` is the scaled value (as `/api/tags/values`), `null` if the tag never had one.
+  A bad or stale tag keeps its last value with `q` saying so (design 01, Q5).
+- `registers`: raw 16-bit words, only if the rule has register ranges. Registers
+  have no quality; prefer tags where one exists.
+- If the clock has never been set (epoch before 2001), `ts` is `null` and the status
+  shows "clock not set". NTP is already on the device.
+
+### 7.3 Ring buffer (R4)
+
+- 1024 entries in RAM; **one entry = one data message** (one rule firing once).
+- While disconnected, every new message goes into the buffer. When full, the oldest
+  is overwritten and `dropped` goes up.
+- After reconnecting: first `status` and `meta`, then the backlog oldest first, at
+  most 20 messages per second so the B+ and the link are not flooded; new messages
+  queue behind it. A message leaves the buffer only when the broker has acknowledged
+  it (QoS 1), so a connection lost in mid-backlog loses nothing.
+- Size: messages are capped at 8 kB; worst case 8 MB, typical 1 kB each = 1 MB
+  (about 360 MB available).
+- How long it lasts: with the 5 default rules at 10 s, about 34 minutes; with one
+  rule at 60 s, 17 hours. Event rules use an entry only when they fire.
+- **Lost on reboot or power loss**, as agreed. Writing it to the SD card is a later option.
+
+### 7.4 Status in the pool (`MDCU_SYS_MQT_*`, SYS+62..)
+
+`FLAGS` (enabled, connected, clock not set), `ALIVE_SEC` (as DLMS: flags only
+valid while recent), `SENT` u32, `BUFFERED` u16, `DROPPED` u32, `LAST_OK_SEC` u32,
+`LAST_ERR` u16 (code: DNS, refused, auth, TLS, timeout). Per-rule counts (fired,
+suppressed, last fired) go in a small status file in `/run`, read by plc-firmware
+for `GET /api/config/mqtt/status`; the HMI reads the pool. The publisher also
+publishes `mqtt.connected`, `mqtt.buffered`, `mqtt.dropped` as tags, so the PLC can
+use them.
+
+## 8. Timing (design 02 §4.4)
+
+The publisher reads the pool at normal priority: trigger values every 100 ms (a few
+tags), rule data only when a rule fires. The PLC scan never touches the pool. Risks
+are CPU spikes: the TLS handshake on the ARM11 (expected about 0.5 to 1 s of CPU per
+connect) and the backlog. Gate: `run_jitter_test.py` with 16 rules (periodic at 1 s,
+bit triggers toggled by the PLC every 200 ms), a broker that drops the link every
+10 s (handshakes), and a full backlog being sent. Pass: start at most 1 ms late,
+0 missed.
+
+## 9. Screens
+
+- **Web `IoT > MQTT`**:
+  - Connection: host, port, client id, login, keep-alive; TLS on/off, verify, upload
+    CA, client certificate and key.
+  - Rules: a table (name, method, summary such as "every 60 s" / "io.di1 rising" /
+    "modbus1.level < 20 or > 100", data count, on/off, last fired). Editing a rule:
+    pick the method, then only its fields; pick data from the tag list (by group or
+    one by one) or enter register ranges; live topic preview; the current value of
+    the trigger or control tag and whether the condition is met now.
+  - Status: connected / connecting / error with the reason, sent, buffered x of 1024,
+    dropped, last publish, per-rule fired and suppressed.
+  - Save restarts the publisher.
+- **Web Overview**: the MQTT tile from the status (Connected, Connecting, Error,
+  Disabled), not a placeholder. OPC UA stays a placeholder.
+- **HMI IoT tab**: tiles MQTT (state), BROKER (host:port), MESSAGES (sent), LAST UP
+  (age), BUFFER (x of 1024, dropped), RULES (n active, last fired). Overview protocol
+  row: real MQTT state. Read only, settings in the browser.
+
+## 10. Steps
+
+| # | Step | Test |
+|---|---|---|
+| 0 | `mosquitto-native` built from the downloaded source as the test broker; `mqtt-publisher` recipe skeleton | broker starts on the PC |
+| 1 | `mqtt-common`: config parser and checks; `mqtt_rules` trigger logic | host unit test: every row of §6.6 (edges, 19.9 / 20 / 100 / 100.1, hysteresis, bad then good, start inside / outside, flooding, aligned periods, clock jump) |
+| 2 | Publisher: connect, last will, status, meta, rules firing, data from tags and registers | host test against the broker with a test pool: topics, payloads, `cause`, quality, `seq` |
+| 3 | Ring buffer, reconnect, backlog, QoS 1 acks, drop counting | host test: broker stopped for 100 and for 1500 messages, killed in mid-backlog; order, no loss up to 1024, `dropped` exact |
+| 4 | Pool status registers (`MDCU_VERSION` bump), `mqtt.*` tags | pool test on PC and Pi |
+| 5 | plc-firmware REST + restart | REST test on the Pi: save, bad rules rejected with the reason, password not returned |
+| 6 | Web page (connection, rule editor, status) + Overview tile | browser check, `npm run build`, tarball |
+| 7 | HMI IoT tab + Overview row | screen captures on the Pi |
+| 8 | TLS: CA, verify, client certificate | broker on the PC with TLS; wrong CA and wrong key give clear errors |
+| 9 | Timing gate (§8), `run_mqtt_test.py` end to end on the Pi: all four methods driven by a PLC program and the Modbus simulator, broker faults; docs (CLAUDE.md, PLAN.md, tests/README) | ALL PASS |
+
+## 11. Risks
+
+| Risk | Answer |
+|---|---|
+| A short trigger pulse is missed | 100 ms checks, documented; PLC holds or latches the bit |
+| A value hovering at a limit floods the broker | Hysteresis per rule, and at most one publish per second per event rule |
+| Clock wrong after a power cut, buffered data with wrong time | `ts: null` and "clock not set" until NTP or RTC sets it |
+| Password in a file anyone with a shell can read | 0600, root only; no web login yet (open item in PLAN.md) means anyone on the LAN can change the broker |
+| TLS handshake CPU on the B+ | measured in the timing gate; reconnect backs off 1, 2, 4 ... 60 s |
+| Broker limits (message size, rate) | 8 kB cap, 20 msg/s backlog; error shown on the page |
+| Pool layout change | `MDCU_VERSION` bump, all pool users rebuilt and redeployed together |
+
+## 12. Decisions (all approved as recommended, 2026-12-11)
+
+| # | Question | Recommended |
+|---|---|---|
+| 1 | MQTT library | **libmosquitto**: already on the Pi with OpenSSL, small, EPL-2.0/EDL-1.0 (permissive), mature. paho-mqtt-c is the alternative (needs a fetch from GitHub) |
+| 2 | One ring-buffer entry = | **one data message (one rule firing once)**, not one tag value |
+| 3 | Topics | **one topic per rule** (`<base>/data/<rule>`), retained `status` and `meta` |
+| 4 | Periodic range and timing | **1..3600 s**, aligned to the clock by default |
+| 5 | Range edges | **20 and 100 count as inside** (`low ≤ v ≤ high`); hysteresis optional, default 0 |
+| 6 | Range rule at start | **Publish once** if the first good value already meets the condition; bit rules wait for a real edge |
+| 7 | Trigger checks and flooding | **every 100 ms**; at most **one publish per second per event rule**, last state sent at the end of the second |
+| 8 | Bad or stale control value | **no trigger** across the gap; restart from the next good value |
+| 9 | Limits | **16 rules**, 64 tags and 256 registers per rule, 8 kB per message |
+| 10 | Defaults | one periodic rule per tag group, every 10 s; QoS 1; TLS server check on |
+| 11 | Test broker | **`mosquitto-native`** from the source already downloaded; no new download |
+| 12 | Delivery order | Steps 0 to 9 as in §10, each committed when its test passes |
