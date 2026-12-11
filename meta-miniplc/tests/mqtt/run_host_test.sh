@@ -23,6 +23,7 @@ gcc "${F[@]}" -I"$CACHE/include" -DMQC_MAC_FILE="\"$OUT/mac\"" -o config_test "$
     "$CACHE/lib/libjson-c.a" -lm
 gcc "${F[@]}" -I"$CACHE/include" -o rules_test "$HERE/host/mqtt_rules_test.c" "$SRC/mqtt_rules.c" -lm
 gcc "${F[@]}" -I"$LAYER/recipes-miniplc/mqtt-publisher/files" -o queue_test "$HERE/host/mqtt_queue_test.c" "$LAYER/recipes-miniplc/mqtt-publisher/files/mqtt_queue.c"
+gcc "${F[@]}" -I"$LAYER/recipes-miniplc/mqtt-publisher/files" -o spb_encode_test "$HERE/host/spb_encode_test.c" "$LAYER/recipes-miniplc/mqtt-publisher/files/spb_encode.c"
 
 R="$LAYER/recipes-miniplc"
 MQ="$LAYER/../build/tmp/sysroots-components/x86_64/mosquitto-native/usr"
@@ -42,6 +43,7 @@ rc=0
 echo "== settings"; ./config_test "$OUT" || rc=1
 echo "== rules"; ./rules_test || rc=1
 echo "== queue"; ./queue_test || rc=1
+echo "== sparkplug encoder"; ./spb_encode_test || rc=1; python3 "$HERE/spb_check.py" "$OUT/spb_encode_test" || rc=1
 echo "== publisher"; python3 "$HERE/publisher_test.py" "$OUT/mqtt-publisher" "$OUT/pool_tool" "$MQ/bin" "$OUT" || rc=1
 echo "== tls"; python3 "$HERE/tls_test.py" "$OUT/mqtt-publisher" "$MQ/bin" "$OUT" || rc=1
 echo "== outage"; python3 "$HERE/outage_test.py" "$OUT/link_tool" "$MQ/bin" "$OUT" || rc=1

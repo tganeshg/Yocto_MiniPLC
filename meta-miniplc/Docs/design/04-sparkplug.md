@@ -252,3 +252,23 @@ dropped every 10 s. Pass: start at most 1 ms late, 0 missed.
 | 8 | Check against a real host | **Ignition on the user's Windows PC** (MQTT Engine) in step 9, besides the test decoder | Install a host on the PC (needs a download, your permission) |
 | 9 | Registers without a tag | **Not published** in Sparkplug mode | As UInt16 metrics `registers/<n>` |
 | 10 | Delivery | Steps 0 to 9 as in §10, each committed when its test passes | |
+
+## 13. Results and what turned out differently
+
+### Step 0: protobuf encoder, done 2026-12-11
+
+- `mqtt-publisher/files/spb_encode.{c,h}`: writer for Payload, Metric (all value
+  types the tags use, `is_null`, `is_historical`, alias, timestamp) and PropertySet
+  (`engUnit`, `Quality`, `Documentation`); NCMD reader that finds
+  `Node Control/Rebirth` by name or alias and names any other metric for the log.
+  About 330 lines, no library.
+- `tests/mqtt/host/spb_encode_test.c`: 23 checks against byte strings worked out by
+  hand (varints, every value field, signed values as 32-bit two's complement,
+  properties, NCMD by name and alias, cut-short and bad wire types).
+- `tests/mqtt/spb_decode.py`: decoder written separately from the field list (also
+  builds NCMD payloads for later tests). `spb_check.py`: the C output decoded by it
+  (15 metrics, every type), Python NCMD payloads read by C, 3000 random payloads
+  without a crash under the sanitizers; 28 checks.
+- Two of my own hand-worked lengths were wrong at first (the test caught them, the
+  encoder was right).
+
