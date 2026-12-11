@@ -122,7 +122,7 @@ void spb_payload_metric(spb_buf_t *w, const spb_metric_t *m)
     if (m->name) spb_put_string(&mt, 1, m->name);
     if (m->has_alias) spb_put_uint(&mt, 2, m->alias);
     if (m->ts) spb_put_uint(&mt, 3, m->ts);
-    spb_put_uint(&mt, 4, m->datatype);
+    if (!m->no_datatype) spb_put_uint(&mt, 4, m->datatype);
     if (m->is_historical) spb_put_uint(&mt, 5, 1);
     if (m->is_null) spb_put_uint(&mt, 7, 1);
 
@@ -252,4 +252,41 @@ int spb_parse_ncmd(const uint8_t *p, size_t n, bool has_alias, uint64_t rebirth_
         }
     }
     return 0;
+}
+
+int spb_for_send(const uint8_t *in, size_t n, uint64_t seq, bool historical, spb_buf_t *out)
+{
+    rd_t r = { in, in + n };
+    spb_buf_reset(out);
+    spb_payload_seq(out, seq);
+    if (!historical) {
+        rd_t chk = r;                              /* still check it is a payload */
+        while (chk.p < chk.end) {
+            uint32_t f, wt;
+            uint64_t v;
+            rd_t sub;
+            if (next_field(&chk, &f, &wt, &v, &sub) != 0) return -1;
+        }
+        put(out, in, n);
+        return out->oom ? -1 : 0;
+    }
+    spb_buf_t mt;
+    spb_buf_init(&mt);
+    while (r.p < r.end) {
+        const uint8_t *start = r.p;
+        uint32_t f, wt;
+        uint64_t v = 0;
+        rd_t sub = { 0, 0 };
+        if (next_field(&r, &f, &wt, &v, &sub) != 0) { spb_buf_free(&mt); return -1; }
+        if (f == 2 && wt == WIRE_LEN) {
+            spb_buf_reset(&mt);
+            put(&mt, sub.p, (size_t)(sub.end - sub.p));
+            spb_put_uint(&mt, 5, 1);               /* is_historical: the last one counts */
+            put_sub(out, 2, &mt);
+        } else if (f != 3) {                       /* a seq already there is replaced */
+            put(out, start, (size_t)(r.p - start));
+        }
+    }
+    spb_buf_free(&mt);
+    return out->oom ? -1 : 0;
 }

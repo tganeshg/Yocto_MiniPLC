@@ -70,12 +70,21 @@ typedef struct {
     /* called by mql_pump() for each data message just before it is handed to the
      * library: return a malloc'd replacement (*out_len set) or NULL to send as is */
     char     *(*on_send)(void *ud, const char *payload, size_t len, size_t *out_len);
+    /* called on the network thread before every connect attempt, e.g. to set a
+     * new will with mql_set_will() (Sparkplug: NDEATH with the next bdSeq) */
+    void      (*before_connect)(void *ud, mql_t *l);
     void       *ud;
     int         stagger_ms;     /* added to every reconnect wait (two links do not retry together) */
 } mql_opts_t;
 
 /* Starts the network thread. NULL if out of memory. */
 mql_t *mql_start(const mqc_config_t *c, const mql_opts_t *o);
+/* From before_connect only. */
+void   mql_set_will(mql_t *l, const char *topic, const void *payload, size_t len, int qos, bool retain);
+/* Drop the queue (sent or not), counted as dropped. Returns how many. */
+uint32_t mql_clear(mql_t *l);
+/* Close the connection; the network thread connects again after the backoff. */
+void   mql_reconnect(mql_t *l);
 /* Clean stop: if connected, send last (QoS 1, waited for up to 2 s), disconnect, free. */
 void   mql_stop(mql_t *l, const char *last_topic, const void *last, size_t last_len, bool last_retain);
 

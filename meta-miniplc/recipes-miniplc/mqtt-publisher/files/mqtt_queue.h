@@ -47,5 +47,7 @@ void mqq_sent(mqq_t *q, mqq_msg_t *m, int mid);
 bool mqq_ack(mqq_t *q, int mid);
 /* Link lost: everything in flight is WAITING again. */
 void mqq_requeue(mqq_t *q);
+/* Drop everything (sent or not); returns how many. Counters are kept. */
+uint32_t mqq_clear(mqq_t *q);
 
 #endif

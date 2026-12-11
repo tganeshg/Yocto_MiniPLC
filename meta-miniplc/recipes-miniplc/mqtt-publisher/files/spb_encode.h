@@ -59,6 +59,7 @@ typedef struct {
     bool        has_alias;
     uint64_t    ts;            /* ms UTC; 0 = not sent */
     uint32_t    datatype;      /* SPB_* */
+    bool        no_datatype;   /* leave the datatype out (DATA, spec 3.0: SHOULD NOT) */
     bool        is_null;
     bool        is_historical;
     union {
@@ -80,6 +81,13 @@ typedef struct {
 void spb_payload_timestamp(spb_buf_t *w, uint64_t ms);
 void spb_payload_seq(spb_buf_t *w, uint64_t seq);
 void spb_payload_metric(spb_buf_t *w, const spb_metric_t *m);
+
+/*
+ * A DATA payload kept in the buffer without seq gets it when it is sent (design 04
+ * §7.4): out = seq field + in, and with historical every metric also gets
+ * is_historical = true. Returns 0, or -1 if in is not a valid payload.
+ */
+int spb_for_send(const uint8_t *in, size_t n, uint64_t seq, bool historical, spb_buf_t *out);
 
 /*
  * NCMD: rebirth is set if a metric named SPB_REBIRTH (or with rebirth_alias, when

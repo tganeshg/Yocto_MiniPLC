@@ -245,6 +245,7 @@ static void *net_thread(void *arg)
         l->err_this_try = false;
         l->tls_text[0] = 0;
         pthread_mutex_unlock(&l->mx);
+        if (l->o.before_connect) l->o.before_connect(l->o.ud, l);
         /* Non-blocking TCP connect: a host that never answers times out after the
          * keep-alive in the loop below, and a stop is seen within 200 ms. Only the
          * name lookup still blocks (mql_stop does not wait for it). */
@@ -326,6 +327,28 @@ mql_t *mql_start(const mqc_config_t *c, const mql_opts_t *o)
 
     l->running = pthread_create(&l->thread, NULL, net_thread, l) == 0;
     return l;
+}
+
+void mql_set_will(mql_t *l, const char *topic, const void *payload, size_t len, int qos, bool retain)
+{
+    int rc = mosquitto_will_set(l->m, topic, (int)len, payload, qos, retain);
+    if (rc != MOSQ_ERR_SUCCESS) fprintf(stderr, "[%s] cannot set the will: %s\n", l->name, mosquitto_strerror(rc));
+}
+
+uint32_t mql_clear(mql_t *l)
+{
+    pthread_mutex_lock(&l->mx);
+    uint32_t n = mqq_clear(&l->q);
+    l->st.dropped += n;
+    pthread_mutex_unlock(&l->mx);
+    return n;
+}
+
+void mql_reconnect(mql_t *l)
+{
+    pthread_mutex_lock(&l->mx);
+    if (l->st.connected) mosquitto_disconnect(l->m);
+    pthread_mutex_unlock(&l->mx);
 }
 
 void mql_stop(mql_t *l, const char *last_topic, const void *last, size_t last_len, bool last_retain)

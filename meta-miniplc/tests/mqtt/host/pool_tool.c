@@ -4,6 +4,8 @@
  *   fail <id> <reason>   bad (1 = no-connection)
  *   reg <addr> <word>... raw registers
  *   more                 republish the table with one more tag (meter1.current)
+ *   drop                 republish the table without the modbus1.* tags
+ *   unit <id> <unit>     republish the table with another unit for that tag
  *   get <addr> <n>       "ok" and n raw registers
  *   tag <id>             "ok <value> <quality>"
  * Answers "ok" or "error ..." per line. */
@@ -50,6 +52,7 @@ int main(void)
     if (mdcu_pool_open() != 0) { printf("error pool: %s\n", strerror(errno)); return 1; }
     add("io.di1", MDCU_TT_BOOL, 5000, "", 1, 60000, 1, 0, "plc");
     add("meter1.voltage", MDCU_TT_F32, 6000, "V", 1, 2000, 1, 0, "dlms");
+    snprintf(T[n - 1].label, sizeof(T[0].label), "Voltage L1");
     add("meter1.energy", MDCU_TT_U32, 6002, "kWh", 0.1, 60000, 1, 0, "dlms");
     add("meter1.name", MDCU_TT_STR, 6020, "", 1, 60000, 1, 4, "dlms");
     add("modbus1.level", MDCU_TT_I16, 6010, "%", 1, 60000, 1, 0, "modbus");
@@ -72,6 +75,21 @@ int main(void)
         char *tok = strtok(line, " \n"), *id;
         if (!tok) continue;
         if (!strcmp(tok, "quit")) break;
+        if (!strcmp(tok, "unit")) {
+            char *tid = strtok(NULL, " \n"), *u = strtok(NULL, " \n");
+            for (uint32_t i = 0; tid && u && i < n; i++)
+                if (!strcmp(T[i].id, tid)) snprintf(T[i].unit, sizeof(T[i].unit), "%s", u);
+            if (!publish()) printf("ok\n");
+            continue;
+        }
+        if (!strcmp(tok, "drop")) {
+            uint32_t k = 0;
+            for (uint32_t i = 0; i < n; i++)
+                if (strncmp(T[i].id, "modbus1.", 8)) T[k++] = T[i];
+            n = k;
+            if (!publish()) printf("ok\n");
+            continue;
+        }
         if (!strcmp(tok, "more")) {
             add("meter1.current", MDCU_TT_F32, 6040, "A", 1, 60000, 1, 0, "dlms");
             if (!publish()) printf("ok\n");

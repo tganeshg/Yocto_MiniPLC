@@ -2,7 +2,7 @@ SUMMARY = "FlexiDon iX MQTT publisher (standalone process)"
 DESCRIPTION = "Publishes tags and registers from the shared pool to an MQTT \
 broker as JSON, periodically or on bit and range triggers (design 03). The \
 only binary that links libmosquitto; screens read its status from the pool."
-PR = "r7"
+PR = "r8"
 
 LICENSE = "MIT"
 LIC_FILES_CHKSUM = "file://${COMMON_LICENSE_DIR}/MIT;md5=0835ade698e0bcf8506ecda2f7b4f302"
@@ -17,6 +17,8 @@ SRC_URI = "file://CMakeLists.txt \
            file://mqtt_link.h \
            file://spb_encode.c \
            file://spb_encode.h \
+           file://spb_node.c \
+           file://spb_node.h \
            file://mqtt_queue.c \
            file://mqtt_queue.h \
            file://mqtt_source.c \

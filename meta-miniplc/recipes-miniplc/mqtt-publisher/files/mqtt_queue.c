@@ -84,6 +84,16 @@ bool mqq_ack(mqq_t *q, int mid)
     return false;
 }
 
+uint32_t mqq_clear(mqq_t *q)
+{
+    uint32_t n = q->count;
+    for (uint32_t i = 0; i < n; i++) release(at(q, i));
+    q->head = 0;
+    q->count = 0;
+    q->in_flight = 0;
+    return n;
+}
+
 void mqq_requeue(mqq_t *q)
 {
     for (uint32_t i = 0; i < q->count; i++) {

@@ -1,5 +1,5 @@
 /*
- * mqtt-publisher --- FlexiDon iX MQTT connector (design 03).
+ * mqtt-publisher --- FlexiDon iX MQTT connector (design 03 JSON, design 04 Sparkplug B).
  *
  * Reads /etc/plc/mqtt.json once at start (plc-firmware restarts the service
  * after a save). Every 100 ms it samples the rules' triggers and builds a data
@@ -18,6 +18,7 @@
 #include "mqtt_link.h"
 #include "mqtt_rules.h"
 #include "mqtt_source.h"
+#include "spb_node.h"
 
 #include <mdcu_pool.h>
 #include <mdcu_regmap.h>
@@ -65,6 +66,7 @@ static mql_status_t g_last;
 static char         g_client_id[MQC_ID_LEN];
 static int64_t      g_last_fire_ms;
 static mql_t       *g_json;                   /* the JSON link (design 03) */
+static spn_t       *g_spb;                    /* the Sparkplug B edge node (design 04) */
 static char        *g_meta;                   /* retained <base>/meta, sent on every connect */
 static char         g_status_topic[MQC_TOPIC_LEN + 96], g_meta_topic[MQC_TOPIC_LEN + 96];
 static unsigned     g_ticks;
@@ -247,9 +249,11 @@ static void sample_rule(rule_rt_t *r, int64_t wall, int64_t mono)
 
 /* ---- status: pool and file ------------------------------------------------------ */
 
-static const char *const k_tag_ids[] = { "mqtt.connected", "mqtt.sent", "mqtt.buffered", "mqtt.dropped" };
-static mdcu_tag_ref_t g_tag[4];
-static bool           g_tag_ok[4];
+static const char *const k_tag_ids[] = { "mqtt.connected", "mqtt.sent", "mqtt.buffered", "mqtt.dropped",
+                                         "mqtt.spb_connected", "mqtt.spb_sent", "mqtt.spb_buffered", "mqtt.spb_dropped" };
+#define N_TAGS 8
+static mdcu_tag_ref_t g_tag[N_TAGS];
+static bool           g_tag_ok[N_TAGS];
 static uint32_t       g_tag_gen;
 
 static uint16_t err_code(mql_err_t e)
@@ -287,7 +291,7 @@ static void status_pool(const mql_status_t *s, int64_t wall)
     uint32_t gen = mdcu_tag_generation();
     if (gen != g_tag_gen) {
         g_tag_gen = gen;
-        for (int i = 0; i < 4; i++) g_tag_ok[i] = mdcu_tag_find(k_tag_ids[i], &g_tag[i]) == 0;
+        for (int i = 0; i < N_TAGS; i++) g_tag_ok[i] = mdcu_tag_find(k_tag_ids[i], &g_tag[i]) == 0;
     }
     uint16_t flags = (g_on && g_json ? MDCU_SYS_MQT_FLAG_ENABLED : 0) | (s->connected ? MDCU_SYS_MQT_FLAG_CONNECTED : 0) |
                      (wall < CLOCK_SET_MS ? MDCU_SYS_MQT_FLAG_NO_CLOCK : 0);
@@ -311,6 +315,30 @@ static void status_pool(const mql_status_t *s, int64_t wall)
     if (!g_tag_ok[1]) (void)mdcu_set_u32(MDCU_SYS_MQT_SENT, sent);
     if (!g_tag_ok[2]) (void)mdcu_set_u16(MDCU_SYS_MQT_BUFFERED, buf);
     if (!g_tag_ok[3]) (void)mdcu_set_u32(MDCU_SYS_MQT_DROPPED, dropped);
+    /* Sparkplug link: same layout at SYS+80 (design 04 §4) */
+    spn_status_t p;
+    memset(&p, 0, sizeof(p));
+    if (g_spb) spn_status(g_spb, &p);
+    uint16_t pflags = (g_spb ? MDCU_SYS_MQT_FLAG_ENABLED : 0) | (p.link.connected ? MDCU_SYS_MQT_FLAG_CONNECTED : 0);
+    uint16_t pconn = p.link.connected, pbuf = (uint16_t)p.link.buffered;
+    uint32_t psent = (uint32_t)p.link.sent, pdrop = (uint32_t)p.link.dropped;
+    (void)mdcu_set_u16(MDCU_SYS_SPB_FLAGS, pflags);
+    (void)mdcu_set_u16(MDCU_SYS_SPB_LAST_ERR, err_code(p.link.err));
+    (void)mdcu_set_u16(MDCU_SYS_SPB_METRICS, (uint16_t)p.metrics);
+    (void)mdcu_set_u16(MDCU_SYS_SPB_DEVICES, (uint16_t)p.devices);
+    (void)mdcu_set_u16(MDCU_SYS_SPB_BDSEQ, (uint16_t)p.bdseq);
+    (void)mdcu_set_u32(MDCU_SYS_SPB_LAST_OK_SEC, (uint32_t)(p.link.last_ok_ms / 1000));
+    (void)mdcu_set_u16(MDCU_SYS_SPB_REBIRTHS, (uint16_t)p.rebirths);
+    put_tag(4, &pconn, 1);
+    w2[0] = (uint16_t)psent; w2[1] = (uint16_t)(psent >> 16);
+    put_tag(5, w2, 2);
+    put_tag(6, &pbuf, 1);
+    w2[0] = (uint16_t)pdrop; w2[1] = (uint16_t)(pdrop >> 16);
+    put_tag(7, w2, 2);
+    if (!g_tag_ok[4]) (void)mdcu_set_u16(MDCU_SYS_SPB_CONNECTED, pconn);
+    if (!g_tag_ok[5]) (void)mdcu_set_u32(MDCU_SYS_SPB_SENT, psent);
+    if (!g_tag_ok[6]) (void)mdcu_set_u16(MDCU_SYS_SPB_BUFFERED, pbuf);
+    if (!g_tag_ok[7]) (void)mdcu_set_u32(MDCU_SYS_SPB_DROPPED, pdrop);
     uint32_t alive = (uint32_t)(clock_ms(CLOCK_MONOTONIC) / 1000);
     (void)mdcu_set_u32(MDCU_SYS_MQT_ALIVE_SEC, alive ? alive : 1u);
 }
@@ -356,6 +384,36 @@ static void status_file(const mql_status_t *s, int64_t wall)
         }
     }
     json_object_object_add(o, "rules", rules);
+    struct json_object *sp = json_object_new_object();
+    json_object_object_add(sp, "enabled", json_object_new_boolean(g_spb != NULL));
+    if (g_spb) {
+        spn_status_t p;
+        spn_status(g_spb, &p);
+        json_object_object_add(sp, "state", json_object_new_string(p.state));
+        json_object_object_add(sp, "clientId", json_object_new_string(p.client_id));
+        json_object_object_add(sp, "groupId", json_object_new_string(p.group));
+        json_object_object_add(sp, "edgeNodeId", json_object_new_string(p.node));
+        json_object_object_add(sp, "connected", json_object_new_boolean(p.link.connected));
+        json_object_object_add(sp, "err", json_object_new_string(mql_err_name(p.link.err)));
+        json_object_object_add(sp, "errText", json_object_new_string(p.link.err_text));
+        json_object_object_add(sp, "bdSeq", json_object_new_int((int)p.bdseq));
+        json_object_object_add(sp, "metrics", json_object_new_int((int)p.metrics));
+        json_object_object_add(sp, "devices", json_object_new_int((int)p.devices));
+        json_object_object_add(sp, "births", json_object_new_int((int)p.births));
+        json_object_object_add(sp, "rebirths", json_object_new_int((int)p.rebirths));
+        json_object_object_add(sp, "sent", json_object_new_int64((int64_t)p.link.sent));
+        json_object_object_add(sp, "buffered", json_object_new_int64(p.link.buffered));
+        json_object_object_add(sp, "capacity", json_object_new_int(1024));
+        json_object_object_add(sp, "dropped", json_object_new_int64((int64_t)p.link.dropped));
+        json_object_object_add(sp, "connects", json_object_new_int64((int64_t)p.link.connects));
+        json_object_object_add(sp, "lastOkMs", p.link.last_ok_ms ? json_object_new_int64(p.link.last_ok_ms) : NULL);
+        json_object_object_add(sp, "lastBirthMs", p.last_birth_ms ? json_object_new_int64(p.last_birth_ms) : NULL);
+        if (g_cfg.spb.primary_host_id[0]) {
+            json_object_object_add(sp, "primaryHostId", json_object_new_string(g_cfg.spb.primary_host_id));
+            json_object_object_add(sp, "hostOnline", json_object_new_boolean(p.host_online));
+        }
+    }
+    json_object_object_add(o, "sparkplug", sp);
     char tmp[512];
     snprintf(tmp, sizeof(tmp), "%s.tmp", g_status_path);
     FILE *f = fopen(tmp, "w");
@@ -423,6 +481,10 @@ static void init(void)
     } else {
         fprintf(stderr, "[MQTT] JSON publishing is off\n");
     }
+    if (g_cfg.spb.enabled) {
+        g_spb = spn_start(&g_cfg, MQC_SPB_BDSEQ_FILE);
+        if (!g_spb) fprintf(stderr, "[SPB] cannot start the Sparkplug link\n");
+    }
     g_on = true;
     publish_meta();
     write_status();
@@ -445,6 +507,7 @@ static void tick(void)
             if (g_rules[i].cfg->enabled) sample_rule(&g_rules[i], wall, mono);
         mql_pump(g_json);
     }
+    if (g_spb) spn_tick(g_spb, wall, mono);
     log_status_changes();
 }
 
@@ -453,12 +516,15 @@ static void deinit(void)
     if (mdcu_pool_is_open()) {                    /* stopped: flags no longer valid */
         (void)mdcu_set_u32(MDCU_SYS_MQT_ALIVE_SEC, 0);
         (void)mdcu_set_u16(MDCU_SYS_MQT_FLAGS, 0);
+        (void)mdcu_set_u16(MDCU_SYS_SPB_FLAGS, 0);
     }
     unlink(g_status_path);
     if (!g_on) return;
     static const char offline[] = "{\"online\":false}";
     if (g_json) mql_stop(g_json, g_status_topic, offline, sizeof(offline) - 1, true);
     g_json = NULL;
+    spn_stop(g_spb);
+    g_spb = NULL;
     free(g_meta);
     g_meta = NULL;
     for (uint32_t i = 0; i < g_cfg.n_rules; i++)

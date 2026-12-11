@@ -302,3 +302,39 @@ dropped every 10 s. Pass: start at most 1 ms late, 0 missed.
   had, which would break the sequence the host checks. The cost: DATA written in the
   seconds before a dead link is noticed is lost, as the spec accepts (the host asks
   for a rebirth when `seq` jumps).
+
+### Steps 3 to 7: session, by exception, rebirth, outage, primary host, done 2026-12-11
+
+One module (`spb_node.c`, about 600 lines) and one test (`tests/mqtt/spb_test.py`, 66
+checks, the real publisher against the test broker and test pool, read with
+`spb_decode.py`), so the five steps went in as one commit.
+
+- **Session (3).** `bdSeq` one up per connect attempt, set as the NDEATH will (QoS 1)
+  just before each connect by a new link hook; kept in `/etc/plc/mqtt_bdseq`, not in
+  `/etc/plc/mqtt/` as first planned: that directory holds exactly the TLS files REST
+  manages. NBIRTH: `bdSeq`, `Node Control/Rebirth` (alias 1), node metrics; DBIRTH per
+  device; seq from 0. Births and DATA QoS 0. A worker killed with -9: the broker
+  sends the will; the new worker births with the next `bdSeq`.
+- **Mapping as §6,** with: integers and floats with a scale or offset are sent as
+  Double (the scaled value); arrays are one metric per element (`plc/arr/0`);
+  `Documentation` is the tag's label (the pool has no description), left out when it
+  is just the id. Stale is sent as `Quality` 0 until checked with Ignition.
+- **By exception (4).** Checked every tick for each node / device whose
+  `minIntervalMs` has passed, against what the host has: the latest value wins, a
+  value that changes and returns within the interval is not sent. DATA has alias,
+  timestamp and value only (no name, no datatype); `Quality` only when it is not good
+  or has changed.
+- **Rebirth (5).** NCMD by name or alias 1, at most once per 5 s (a second request
+  waits); other commands and unreadable payloads are logged and ignored. A changed tag
+  list (names, types, units, labels) gives new births; removed devices get DDEATH
+  first.
+- **Outage (6).** Buffered DATA carries a session number in front; at send time
+  `spb_for_send()` adds `seq` and, if the entry is from before the last birth, marks
+  every metric `is_historical`. So the backlog after a reconnect, and DATA queued
+  before a rebirth, arrive as history after the births. A changed tag list drops the
+  buffer (counted as dropped).
+- **Primary host (7).** STATE 3.0 (`spBv1.0/STATE/<id>`, JSON) and 2.2 (`STATE/<id>`,
+  `ONLINE` / `OFFLINE`) are both read. Offline: we publish NDEATH ourselves and
+  reconnect (a clean disconnect does not fire the will), then wait for online.
+- Host suite ALL PASS twice: settings 161, rules 89, queue 22, encoder 23 + 28,
+  publisher 65, TLS 14, outage 36, two links 21, Sparkplug 66.

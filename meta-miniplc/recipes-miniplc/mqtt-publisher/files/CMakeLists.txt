@@ -19,6 +19,7 @@ add_executable(mqtt-publisher
     mqtt_publisher_main.c
     mqtt_link.c
     spb_encode.c
+    spb_node.c
     mqtt_queue.c
     mqtt_source.c
     mqtt_config.c

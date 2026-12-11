@@ -39,6 +39,10 @@
 #define MQC_TLS_CERT         MQC_TLS_DIR "/cert.pem"
 #define MQC_TLS_KEY          MQC_TLS_DIR "/key.pem"
 #define MQC_TLS_SYSTEM_CAS   "/etc/ssl/certs"
+/* Sparkplug bdSeq of the last connect (design 04 §7.2): one small write per connect. */
+#ifndef MQC_SPB_BDSEQ_FILE
+#define MQC_SPB_BDSEQ_FILE   "/etc/plc/mqtt_bdseq"
+#endif
 
 #define MQC_MAX_RULES        16
 #define MQC_MAX_TAG_ITEMS    64      /* tag ids or "group.*" per rule */
