@@ -242,6 +242,23 @@ static int read_cpu_load_pct(void)
     return pct;
 }
 
+/* Memory in use, %: MemTotal - MemAvailable (cache the kernel can drop is not
+ * counted, same as the web Overview). -1 if /proc/meminfo cannot be read. */
+static int read_mem_used_pct(void)
+{
+    char line[128];
+    long long v, total = -1, avail = -1;
+    FILE *f = fopen("/proc/meminfo", "r");
+    if (!f) return -1;
+    while (fgets(line, sizeof(line), f)) {
+        if (sscanf(line, "MemTotal: %lld kB", &v) == 1) total = v;
+        else if (sscanf(line, "MemAvailable: %lld kB", &v) == 1) avail = v;
+    }
+    fclose(f);
+    if (total <= 0 || avail < 0 || avail > total) return -1;
+    return (int)(((total - avail) * 100 + total / 2) / total);
+}
+
 static int read_default_gateway(char *out, size_t len)
 {
     FILE *f = fopen("/proc/net/route", "r");
@@ -1193,11 +1210,11 @@ static void overview_update(void)
             set_gauge(&ov_g_load, load_pct, buf, COL_ACCENT);
         }
 
-        unsigned long long total = (unsigned long long)si.totalram * si.mem_unit;
-        unsigned long long freeb = (unsigned long long)si.freeram  * si.mem_unit;
-        int mem_pct = total ? (int)(((total - freeb) * 100ULL) / total) : 0;
-        snprintf(buf, sizeof(buf), "%d%%", mem_pct);
-        set_gauge(&ov_g_mem, mem_pct, buf, lv_color_hex(COL_MEM_HEX));
+        int mem_pct = read_mem_used_pct();
+        if (mem_pct >= 0) {
+            snprintf(buf, sizeof(buf), "%d%%", mem_pct);
+            set_gauge(&ov_g_mem, mem_pct, buf, lv_color_hex(COL_MEM_HEX));
+        }
 
         unsigned long up = si.uptime;
         snprintf(buf, sizeof(buf), "%02lu:%02lu:%02lu",
