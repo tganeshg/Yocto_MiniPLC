@@ -454,3 +454,16 @@ bit triggers toggled by the PLC every 200 ms), a broker that drops the link ever
   PC broker, a "leaves a range" rule made in the editor (sys.cpu_temp 20..40)
   published `side: "high", start: true` at once; Overview tile green.
 
+### Step 7: touchscreen, done 2026-12-11
+
+- IoT tab (`miniplc-hmi` `mqtt_view.c`, read only): MQTT (state, the reason when it
+  fails), BROKER (host:port, base topic), MESSAGES (sent), LAST UP (age and time of
+  the last acknowledged message), BUFFER (x / 1024, dropped), RULES (n active, last
+  fired). State from the pool (only while the publisher's alive stamp is recent),
+  broker and topic from the settings file via `mqtt-common`.
+- Overview protocol row: MQTT with its real state while switched on (Connected,
+  Connecting, the error, Not running); the placeholder is gone.
+- Screen captures on the Pi: connected to the PC broker (106 sent, 0 / 1024, 6 rules)
+  and with the broker stopped (red Error, "Link lost", buffer 15 / 1024 and rising,
+  sent unchanged).
+

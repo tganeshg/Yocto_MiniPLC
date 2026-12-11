@@ -20,6 +20,7 @@
 #include <mdcu_pool.h>
 #include <mdcu_tag.h>
 #include <mdcu_regmap.h>
+#include "mqtt_view.h"
 
 #if LV_USE_STDLIB_MALLOC == LV_STDLIB_BUILTIN && LV_MEM_SIZE < (38ul * 1024ul)
     #error Insufficient memory for lv_demo_widgets. Please set LV_MEM_SIZE to at least 38KB (38ul * 1024ul).
@@ -136,8 +137,8 @@ static tile_t pr_status, pr_target, pr_success, pr_errors, pr_regs, pr_settings;
 /* DLMS tiles */
 static tile_t dl_status, dl_meter, dl_obis, dl_lastread, dl_errors, dl_settings;
 
-/* IoT tiles */
-static tile_t iot_mqtt, iot_cloud, iot_msgs, iot_lastup, iot_topic, iot_cfg;
+/* IoT tiles (MQTT, read only; settings in the browser) */
+static tile_t iot_mqtt, iot_broker, iot_msgs, iot_lastup, iot_buffer, iot_rules;
 
 /* Settings tiles */
 static tile_t st_network, st_time, st_display, st_logging, st_update, st_reboot;
@@ -185,6 +186,7 @@ static void protocols_create(lv_obj_t *parent);
 static void dlms_create(lv_obj_t *parent);
 static void dlms_update(void);
 static void iot_create(lv_obj_t *parent);
+static void iot_update(void);
 static void settings_create(lv_obj_t *parent);
 static void about_create(lv_obj_t *parent);
 
@@ -994,13 +996,68 @@ static void iot_create(lv_obj_t *parent)
     lv_obj_set_style_pad_all(parent, 0, 0);
     lv_obj_set_style_bg_color(parent, COL_BG_SCREEN, 0);
 
-    iot_mqtt   = create_tile(parent, 0, 0, "MQTT",      "Disconnected", "broker link");
-    iot_cloud  = create_tile(parent, 1, 0, "CLOUD",     "offline",      "telemetry");
-    iot_msgs   = create_tile(parent, 2, 0, "MESSAGES",  "0",            "published");
-    iot_lastup = create_tile(parent, 0, 1, "LAST UP",   "--",           "uplink");
-    iot_topic  = create_tile(parent, 1, 1, "TOPIC",     "/mdcu/data",   "mqtt path");
-    iot_cfg    = create_tile(parent, 2, 1, "WEB UI",    "Configure",    "via browser");
-    set_tile_led(&iot_cfg, COL_ACCENT);
+    /* Filled by iot_update() from the pool and the settings file. */
+    iot_mqtt   = create_tile(parent, 0, 0, "MQTT",      "Disabled",     "set up on web UI");
+    iot_broker = create_tile(parent, 1, 0, "BROKER",    "--",           "");
+    iot_msgs   = create_tile(parent, 2, 0, "MESSAGES",  "0",            "sent");
+    iot_lastup = create_tile(parent, 0, 1, "LAST UP",   "--",           "last sent");
+    iot_buffer = create_tile(parent, 1, 1, "BUFFER",    "0 / 1024",     "waiting");
+    iot_rules  = create_tile(parent, 2, 1, "RULES",     "0",            "active");
+    iot_update();
+}
+
+/* "12 s ago", "5 min ago", "never" from an epoch, into buf. */
+static const char *ago(uint32_t epoch, char *buf, size_t n)
+{
+    if (!epoch) return "never";
+    long d = (long)time(NULL) - (long)epoch;
+    if (d < 2) snprintf(buf, n, "just now");
+    else if (d < 60) snprintf(buf, n, "%ld s ago", d);
+    else if (d < 3600) snprintf(buf, n, "%ld min ago", d / 60);
+    else if (d < 86400) snprintf(buf, n, "%ld h ago", d / 3600);
+    else snprintf(buf, n, "%ld d ago", d / 86400);
+    return buf;
+}
+
+static void iot_update(void)
+{
+    mqtt_view_t v;
+    char a[48], b[96];
+    mqv_get(&v);
+
+    if (!v.enabled)
+        show_tile(&iot_mqtt, "Disabled", v.configured ? "switched off" : "set up on web UI", COL_LED_OFF);
+    else if (!v.running)
+        show_tile(&iot_mqtt, "Stopped", "publisher not running", COL_LED_RED);
+    else if (v.connected)
+        show_tile(&iot_mqtt, "Connected", v.clock_unset ? "clock not set" : "broker link", COL_LED_GREEN);
+    else
+        show_tile(&iot_mqtt, v.err ? "Error" : "Connecting", mqv_err_text(v.err), v.err ? COL_LED_RED : COL_LED_YELLOW);
+
+    show_tile(&iot_broker, v.enabled ? v.broker : "--", v.enabled ? v.base_topic : "", v.enabled && v.connected ? COL_LED_GREEN : COL_LED_OFF);
+
+    bool live = v.enabled && v.running;
+    snprintf(a, sizeof(a), "%lu", (unsigned long)(live ? v.sent : 0));
+    show_tile(&iot_msgs, a, "sent, acknowledged", COL_LED_OFF);
+
+    if (live && v.last_ok_sec) {
+        time_t t = (time_t)v.last_ok_sec;
+        struct tm *tmv = localtime(&t);
+        snprintf(b, sizeof(b), "at %02d:%02d:%02d", tmv ? tmv->tm_hour : 0, tmv ? tmv->tm_min : 0, tmv ? tmv->tm_sec : 0);
+        show_tile(&iot_lastup, ago(v.last_ok_sec, a, sizeof(a)), b, COL_LED_OFF);
+    } else {
+        show_tile(&iot_lastup, "--", "last sent", COL_LED_OFF);
+    }
+
+    snprintf(a, sizeof(a), "%u / 1024", live ? v.buffered : 0);
+    if (live && v.dropped) snprintf(b, sizeof(b), "%lu dropped", (unsigned long)v.dropped);
+    else snprintf(b, sizeof(b), "waiting for the broker");
+    show_tile(&iot_buffer, a, b, !live ? COL_LED_OFF : v.dropped ? COL_LED_RED : v.buffered > 100 ? COL_LED_YELLOW : COL_LED_OFF);
+
+    snprintf(a, sizeof(a), "%u active", live ? v.rules : 0);
+    char c[32];
+    snprintf(b, sizeof(b), "last fired %s", ago(live ? v.last_fire_sec : 0, c, sizeof(c)));
+    show_tile(&iot_rules, a, live ? b : "edit on web UI", COL_LED_OFF);
 }
 
 static void settings_create(lv_obj_t *parent)
@@ -1120,8 +1177,8 @@ static void sys_pool_update(void)
 }
 
 /* Fill the PROTOCOL STATUS card: configured live protocols first (Modbus,
- * DLMS) and the PLC with their real state, then placeholders for MQTT / OPC UA
- * (no status feed yet), first four wins. A protocol that is not configured is
+ * DLMS), the PLC and MQTT (while switched on) with their real state, then the
+ * OPC UA placeholder (no status feed yet), first four wins. A protocol that is not configured is
  * not listed. */
 static void overview_proto_update(void)
 {
@@ -1165,8 +1222,22 @@ static void overview_proto_update(void)
     else                      { snprintf(row[n].st, sizeof(row[n].st), "Stopped"); row[n].led = COL_LED_OFF; }
     n++;
 
-    /* Placeholders (unchanged from before; no status feed yet). */
-    snprintf(row[n].name, sizeof(row[n].name), "MQTT");        snprintf(row[n].st, sizeof(row[n].st), "Connected"); row[n++].led = COL_LED_GREEN;
+    mqtt_view_t mv;
+    mqv_get(&mv);
+    if (mv.enabled) {
+        snprintf(row[n].name, sizeof(row[n].name), "MQTT");
+        if (!mv.running)       { snprintf(row[n].st, sizeof(row[n].st), "Not running"); row[n].led = COL_LED_RED; }
+        else if (mv.connected) {
+            if (mv.buffered) snprintf(row[n].st, sizeof(row[n].st), "Connected %u", mv.buffered);
+            else snprintf(row[n].st, sizeof(row[n].st), "Connected");
+            row[n].led = COL_LED_GREEN;
+        }
+        else if (mv.err)       { snprintf(row[n].st, sizeof(row[n].st), "%s", mqv_err_text(mv.err)); row[n].led = COL_LED_RED; }
+        else                   { snprintf(row[n].st, sizeof(row[n].st), "Connecting"); row[n].led = COL_LED_YELLOW; }
+        n++;
+    }
+
+    /* Placeholder (no status feed yet). */
     snprintf(row[n].name, sizeof(row[n].name), "OPC UA");      snprintf(row[n].st, sizeof(row[n].st), "Idle");      row[n++].led = COL_LED_YELLOW;
 
     for (int i = 0; i < 4; i++) {
@@ -2044,6 +2115,7 @@ void menu_loop(void)
                 case mm_overview_id:  overview_update();  break;
                 case mm_protocols_id: protocols_update(); break;
                 case mm_dlms_id:      dlms_update();      break;
+                case mm_iot_id:       iot_update();       break;
                 default: break;
             }
             last_update_time = now;

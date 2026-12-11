@@ -34,6 +34,8 @@ add_executable(miniplc-hmi
     plc_view.c
     plc_ctl.c
     dlms_config.c
+    mqtt_view.c
+    mqtt_config.c
     flexidon_logo.c
 )
 
