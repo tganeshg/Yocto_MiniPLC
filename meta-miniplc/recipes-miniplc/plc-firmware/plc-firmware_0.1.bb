@@ -1,5 +1,5 @@
 SUMMARY = "Mini PLC firmware — REST API, tag registry, PLC projects (civetweb)"
-PR = "r12"
+PR = "r13"
 HOMEPAGE = "https://github.com/"
 LICENSE = "MIT"
 LIC_FILES_CHKSUM = "file://${COMMON_LICENSE_DIR}/MIT;md5=0835ade698e0bcf8506ecda2f7b4f302"
@@ -26,6 +26,8 @@ SRC_URI = " \
     file://api/rest_plc.h \
     file://api/rest_net.c \
     file://api/rest_net.h \
+    file://api/rest_health.c \
+    file://api/rest_health.h \
     file://plc_shm.c \
     file://plc_shm.h \
     file://plc_image.h \
