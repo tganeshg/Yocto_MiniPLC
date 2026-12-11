@@ -311,3 +311,22 @@ bit triggers toggled by the PLC every 200 ms), a broker that drops the link ever
 | 10 | Defaults | one periodic rule per tag group, every 10 s; QoS 1; TLS server check on |
 | 11 | Test broker | **`mosquitto-native`** from the source already downloaded; no new download |
 | 12 | Delivery order | Steps 0 to 9 as in §10, each committed when its test passes |
+
+## 13. Results and what turned out differently
+
+### Step 0: test broker and recipe skeleton, done 2026-12-11
+
+- `mosquitto-native` builds from the cached sources with the network switched off
+  (`BB_NO_NETWORK=1`), so nothing was downloaded.
+- **Different:** `libwebsockets-native` 4.2.2 does not compile with the PC's newer
+  gcc (`-Werror` on const and enum mismatches). The test broker does not need
+  WebSockets, so `recipes-connectivity/mosquitto/mosquitto_%.bbappend` removes
+  them for the native build only; the Pi's package is unchanged.
+- **Different:** port 1883 on the PC is taken by a Mosquitto in Docker, so
+  `tests/mqtt/broker.sh` uses **1884** by default (`PORT=` to change).
+- `mqtt-publisher` recipe builds and links libmosquitto 2.0.20. Its step-0 mode
+  `--hello HOST PORT BASE` was run on the Pi against the PC broker
+  (192.168.137.10:1884): the retained `flexidon/step0/status` arrived live and as a
+  retained message; a closed port gives "Connection refused" and an unknown host
+  "Lookup error", both exit 1. Not yet in `packagegroup-miniplc` (no service until
+  step 2).
