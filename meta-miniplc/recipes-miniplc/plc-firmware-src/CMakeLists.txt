@@ -22,6 +22,8 @@ add_executable(plc_firmware
     api/rest_plc.c
     api/rest_net.c
     api/rest_health.c
+    api/rest_mqtt.c
+    mqtt_config.c
     plc_shm.c
     config/device_config.c
     core/ntp_watch.c

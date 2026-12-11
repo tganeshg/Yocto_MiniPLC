@@ -1,10 +1,10 @@
 SUMMARY = "Mini PLC firmware — REST API, tag registry, PLC projects (civetweb)"
-PR = "r13"
+PR = "r14"
 HOMEPAGE = "https://github.com/"
 LICENSE = "MIT"
 LIC_FILES_CHKSUM = "file://${COMMON_LICENSE_DIR}/MIT;md5=0835ade698e0bcf8506ecda2f7b4f302"
 
-FILESEXTRAPATHS:prepend := "${THISDIR}/../plc-firmware-src:${THISDIR}/files:${THISDIR}/../dlms-common:${THISDIR}/../modbus-common:${THISDIR}/../plc-runtime/files:"
+FILESEXTRAPATHS:prepend := "${THISDIR}/../plc-firmware-src:${THISDIR}/files:${THISDIR}/../dlms-common:${THISDIR}/../modbus-common:${THISDIR}/../mqtt-common:${THISDIR}/../plc-runtime/files:"
 
 SRC_URI = " \
     file://CMakeLists.txt \
@@ -28,6 +28,10 @@ SRC_URI = " \
     file://api/rest_net.h \
     file://api/rest_health.c \
     file://api/rest_health.h \
+    file://api/rest_mqtt.c \
+    file://api/rest_mqtt.h \
+    file://mqtt_config.c \
+    file://mqtt_config.h \
     file://plc_shm.c \
     file://plc_shm.h \
     file://plc_image.h \

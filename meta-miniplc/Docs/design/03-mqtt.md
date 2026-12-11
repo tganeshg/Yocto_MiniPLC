@@ -417,3 +417,21 @@ bit triggers toggled by the PLC every 200 ms), a broker that drops the link ever
 - Host test: 13 more checks in `publisher_test.py` (registers, tags, status file,
   counters, stop, MQTT off); 65 in all.
 
+### Step 5: REST, done 2026-12-11
+
+- `plc-firmware` `api/rest_mqtt.c`, using the publisher's own parser
+  (`mqtt-common/mqtt_config.c`): `GET /api/config/mqtt` (no password, `passwordSet`;
+  before the first save the suggested rules of §6.5 from the tag groups that exist,
+  the default client id and base topic, and the limits), `POST` (400 with
+  `"rules[0].low: must be below high"` and the like; saves mode 0600; no `password`
+  key keeps the stored one, `""` clears it; restarts the publisher),
+  `GET /api/config/mqtt/status` (the status file while the publisher is alive, else
+  off / stopped from the settings).
+- `mqtt-publisher` is in `packagegroup-miniplc` and installed on the Pi
+  (init script, start 93); without settings it runs and reports "off".
+- `tests/mqtt/run_mqtt_api_test.py` on the Pi with a broker on the PC: 34 checks,
+  ALL PASS (refusals, file mode, password handling, restart on save, data at the
+  broker, status / registers / tags agree, broker stopped and back, switched off).
+- **Found and fixed during the test:** a settings struct of about 70 kB on a web
+  server thread's stack crashed plc-firmware on the first GET.
+
