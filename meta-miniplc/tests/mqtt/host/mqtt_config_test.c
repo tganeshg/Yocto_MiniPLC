@@ -194,11 +194,67 @@ static void test_data(void)
     CHECK(mqc_tag_item_matches("io.di1", "io.di1") && !mqc_tag_item_matches("io.di1", "io.di10"), "exact id");
 }
 
+/* design 04 §5 */
+static void test_sparkplug(void)
+{
+    OK(parse("{}"));
+    CHECK(cfg.json_enabled && !cfg.spb.enabled && !strcmp(cfg.spb.group_id, "flexidon") && cfg.spb.min_interval_ms == 1000
+          && !cfg.spb.has_groups && cfg.spb.n_deadbands == 0, "sparkplug defaults; JSON on without the key");
+    char a[80];
+    OK(parse("{\"clientId\":\"dev7\",\"sparkplug\":{\"enabled\":true}}"));
+    mqc_spb_client_id(&cfg, a, sizeof(a));
+    CHECK(!strcmp(a, "dev7-spb"), "default spb client id %s", a);
+    mqc_spb_edge_node_id(&cfg, a, sizeof(a));
+    CHECK(!strcmp(a, "dev7"), "default edge node id %s", a);
+    CHECK(mqc_spb_group_on(&cfg, "meter1") && mqc_spb_group_on(&cfg, "sys") && !mqc_spb_group_on(&cfg, "mqtt"),
+          "every group but mqtt by default");
+    OK(parse("{\"enabled\":true,\"host\":\"h\",\"json\":{\"enabled\":false},\"sparkplug\":{\"enabled\":true}}"));
+    CHECK(!cfg.json_enabled && cfg.spb.enabled, "Sparkplug only: no rules needed");
+    BAD(parse("{\"enabled\":true,\"host\":\"h\",\"json\":{\"enabled\":false}}"), "json.enabled: JSON or Sparkplug B");
+    OK(parse("{\"enabled\":false,\"json\":{\"enabled\":false}}"));
+    BAD(parse("{\"enabled\":true,\"host\":\"h\",\"sparkplug\":{\"enabled\":true}}"), "rules: at least one rule when JSON");
+    BAD(parse("{\"json\":true}"), "json: must be an object");
+    BAD(parse("{\"sparkplug\":[]}"), "sparkplug: must be an object");
+    BAD(parse("{\"clientId\":\"a\",\"sparkplug\":{\"enabled\":true,\"clientId\":\"a\"}}"), "sparkplug.clientId: must differ");
+    OK(parse("{\"clientId\":\"a\",\"sparkplug\":{\"enabled\":false,\"clientId\":\"a\"}}"));
+    BAD(parse("{\"clientId\":\"a/b\",\"sparkplug\":{\"enabled\":true}}"), "sparkplug.edgeNodeId: needed");
+    OK(parse("{\"clientId\":\"a/b\",\"sparkplug\":{\"enabled\":true,\"edgeNodeId\":\"ab\"}}"));
+    BAD(parse("{\"sparkplug\":{\"groupId\":\"a/b\"}}"), "sparkplug.groupId");
+    BAD(parse("{\"sparkplug\":{\"groupId\":\"\"}}"), "sparkplug.groupId");
+    BAD(parse("{\"sparkplug\":{\"groupId\":\"a+\"}}"), "sparkplug.groupId");
+    BAD(parse("{\"sparkplug\":{\"edgeNodeId\":\"a b\"}}"), "sparkplug.edgeNodeId");
+    BAD(parse("{\"sparkplug\":{\"primaryHostId\":\"#\"}}"), "sparkplug.primaryHostId");
+    char longid[100];
+    memset(longid, 'x', 65);
+    longid[65] = '\0';
+    char doc[300];
+    snprintf(doc, sizeof(doc), "{\"sparkplug\":{\"groupId\":\"%s\"}}", longid);
+    BAD(parse(doc), "sparkplug.groupId: is longer than 64");
+    BAD(parse("{\"sparkplug\":{\"minIntervalMs\":99}}"), "sparkplug.minIntervalMs: must be 100 to 60000");
+    BAD(parse("{\"sparkplug\":{\"minIntervalMs\":60001}}"), "sparkplug.minIntervalMs");
+    OK(parse("{\"sparkplug\":{\"groups\":[\"meter1\",\"plc\"]}}"));
+    CHECK(mqc_spb_group_on(&cfg, "meter1") && mqc_spb_group_on(&cfg, "plc") && !mqc_spb_group_on(&cfg, "sys"), "groups listed");
+    OK(parse("{\"sparkplug\":{\"groups\":[]}}"));
+    CHECK(cfg.spb.has_groups && !mqc_spb_group_on(&cfg, "sys"), "empty list: no groups");
+    BAD(parse("{\"sparkplug\":{\"groups\":[\"meter1.a\"]}}"), "sparkplug.groups[0]: a tag group name");
+    BAD(parse("{\"sparkplug\":{\"groups\":[\"a\",\"a\"]}}"), "sparkplug.groups[1]: \"a\" is listed twice");
+    BAD(parse("{\"sparkplug\":{\"groups\":\"a\"}}"), "sparkplug.groups: must be a list");
+    OK(parse("{\"sparkplug\":{\"deadbands\":{\"sys.cpu_temp\":0.5,\"meter1.v\":2}}}"));
+    CHECK(mqc_spb_deadband(&cfg, "sys.cpu_temp") == 0.5 && mqc_spb_deadband(&cfg, "meter1.v") == 2
+          && mqc_spb_deadband(&cfg, "x.y") == 0, "deadbands");
+    BAD(parse("{\"sparkplug\":{\"deadbands\":{\"Bad Tag\":1}}}"), "is not a tag id");
+    BAD(parse("{\"sparkplug\":{\"deadbands\":{\"a.b\":-1}}}"), "sparkplug.deadbands.a.b: must be 0 or more");
+    BAD(parse("{\"sparkplug\":{\"deadbands\":{\"a.b\":\"1\"}}}"), "sparkplug.deadbands.a.b: must be a number");
+    BAD(parse("{\"sparkplug\":{\"enabled\":1}}"), "sparkplug.enabled: must be true or false");
+}
+
 static void test_roundtrip_and_secret(void)
 {
     const char *doc =
         "{\"enabled\":true,\"host\":\"h\",\"port\":1884,\"clientId\":\"c\",\"username\":\"u\",\"password\":\"pw\","
-        "\"keepAliveSec\":60,\"qos\":0,\"baseTopic\":\"b/c\",\"tls\":{\"enabled\":true,\"verifyServer\":false},\"rules\":["
+        "\"keepAliveSec\":60,\"qos\":0,\"baseTopic\":\"b/c\",\"tls\":{\"enabled\":true,\"verifyServer\":false},"
+        "\"json\":{\"enabled\":true},\"sparkplug\":{\"enabled\":true,\"clientId\":\"s\",\"groupId\":\"g\",\"edgeNodeId\":\"n\","
+        "\"primaryHostId\":\"ign\",\"groups\":[\"meter1\",\"io\"],\"minIntervalMs\":250,\"deadbands\":{\"meter1.v\":0.25}},\"rules\":["
         "{\"name\":\"p\",\"method\":\"periodic\",\"periodSec\":60,\"align\":false,\"data\":{\"tags\":[\"meter1.*\"]}},"
         "{\"name\":\"b\",\"enabled\":false,\"method\":\"bit\",\"trigger\":{\"register\":6100,\"bit\":2},\"edge\":\"both\",\"data\":{\"registers\":[{\"start\":6000,\"count\":4}]}},"
         "{\"name\":\"r\",\"method\":\"enter_range\",\"topic\":\"x/y\",\"control\":{\"register\":7,\"type\":\"i32\"},\"low\":-5,\"high\":5.5,\"hysteresis\":1,\"data\":{\"tags\":[\"io.di1\"]}}]}";
@@ -248,6 +304,7 @@ int main(int argc, char **argv)
     test_topics();
     test_rules();
     test_data();
+    test_sparkplug();
     test_roundtrip_and_secret();
     test_file_and_defaults(argc > 1 ? argv[1] : "/tmp");
     return DONE("mqtt_config");

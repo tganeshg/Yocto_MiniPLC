@@ -60,6 +60,10 @@ int main(void)
     add("mqtt.sent", MDCU_TT_U32, MDCU_SYS_MQT_SENT, "", 1, 5000, 1, 0, "mqtt");
     add("mqtt.buffered", MDCU_TT_U16, MDCU_SYS_MQT_BUFFERED, "", 1, 5000, 1, 0, "mqtt");
     add("mqtt.dropped", MDCU_TT_U32, MDCU_SYS_MQT_DROPPED, "", 1, 5000, 1, 0, "mqtt");
+    add("mqtt.spb_connected", MDCU_TT_BOOL, MDCU_SYS_SPB_CONNECTED, "", 1, 5000, 1, 0, "mqtt");
+    add("mqtt.spb_sent", MDCU_TT_U32, MDCU_SYS_SPB_SENT, "", 1, 5000, 1, 0, "mqtt");
+    add("mqtt.spb_buffered", MDCU_TT_U16, MDCU_SYS_SPB_BUFFERED, "", 1, 5000, 1, 0, "mqtt");
+    add("mqtt.spb_dropped", MDCU_TT_U32, MDCU_SYS_SPB_DROPPED, "", 1, 5000, 1, 0, "mqtt");
     if (publish()) return 1;
     printf("ok ready\n");
 

@@ -272,3 +272,33 @@ dropped every 10 s. Pass: start at most 1 ms late, 0 missed.
 - Two of my own hand-worked lengths were wrong at first (the test caught them, the
   encoder was right).
 
+
+### Steps 1 and 2: two links, settings, done 2026-12-11
+
+- `mqtt_link` is now an object (`mql_t`): its own client id, last will, 1024 queue,
+  backoff, TLS and status. After each connect the queue is held until the owner has
+  sent what must come first (JSON: retained status and meta; Sparkplug: births) and
+  calls `mql_release()`. `on_message` (for NCMD and STATE) only hands the message
+  over; `on_send` lets Sparkplug put `seq` in at send time. A second link waits
+  0.5 s more on every reconnect, so the two do not retry together.
+- The JSON side works as before (all design 03 tests unchanged). `link_tool` runs
+  two links; `links_test.py` (21 checks): both to one broker, then link 2's broker
+  stopped for 5 s while link 1 keeps sending 50 messages in order and never
+  reconnects, link 2 buffers 50 and sends them in order afterwards, the two
+  reconnects at least 0.3 s apart, both "offline" on a clean stop.
+- Settings: `json.enabled` (missing = on) and the `sparkplug` block as in §5, with the
+  checks there; JSON or Sparkplug must be on when MQTT is on, rules only needed with
+  JSON on, `sparkplug.clientId` must differ from `clientId`, and a client id with
+  `/ + #` needs an explicit `edgeNodeId`. 38 new settings checks (161 in all).
+- REST GET adds `defaults.sparkplugClientId / edgeNodeId / groupId / minIntervalMs`
+  and `tagGroups` (without `mqtt`). `run_mqtt_api_test.py` 60/60 (5 new refusals),
+  `run_mqtt_test.py` 34/34 on the Pi with the new link code. Pool `MDCU_SYS_SPB_*` at
+  SYS+80..94 and the tags `mqtt.spb_connected / spb_sent / spb_buffered / spb_dropped`.
+- Found on the way: `run_mqtt_api_test.py` assumed `/etc/plc/mqtt` starts empty; with
+  the user's client certificate there, "certificate without key" was accepted. The
+  test now empties the directory after its backup and restores it at the end.
+- Sparkplug DATA will use QoS 0 (the spec's choice), not the JSON QoS: libmosquitto
+  resends unacknowledged QoS 1 messages itself after a reconnect, with the `seq` they
+  had, which would break the sequence the host checks. The cost: DATA written in the
+  seconds before a dead link is noticed is lost, as the spec accepts (the host asks
+  for a rebirth when `seq` jumps).

@@ -57,6 +57,10 @@ static const tag_sys_t k_plc[] = {
     { MDCU_SYS_MQT_SENT,        "mqtt.sent",       "MQTT messages sent", MDCU_TT_U32, 1.0, "",  "Acknowledged by the broker since start" },
     { MDCU_SYS_MQT_BUFFERED,    "mqtt.buffered",   "MQTT buffered",    MDCU_TT_U16,  1.0, "",   "Waiting for the broker, of 1024" },
     { MDCU_SYS_MQT_DROPPED,     "mqtt.dropped",    "MQTT dropped",     MDCU_TT_U32,  1.0, "",   "Lost because the buffer was full" },
+    { MDCU_SYS_SPB_CONNECTED,   "mqtt.spb_connected", "Sparkplug connected", MDCU_TT_BOOL, 1.0, "", "Sparkplug B link connected to the broker" },
+    { MDCU_SYS_SPB_SENT,        "mqtt.spb_sent",   "Sparkplug messages sent", MDCU_TT_U32, 1.0, "", "Sparkplug DATA messages sent since start" },
+    { MDCU_SYS_SPB_BUFFERED,    "mqtt.spb_buffered", "Sparkplug buffered", MDCU_TT_U16, 1.0, "", "Sparkplug DATA waiting for the broker, of 1024" },
+    { MDCU_SYS_SPB_DROPPED,     "mqtt.spb_dropped", "Sparkplug dropped", MDCU_TT_U32, 1.0, "",  "Sparkplug DATA lost because the buffer was full" },
 };
 const size_t tag_registry_sys_count = sizeof(tag_registry_sys) / sizeof(tag_registry_sys[0]);
 

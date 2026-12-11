@@ -9,6 +9,9 @@
  * Document (/etc/plc/mqtt.json, mode 0600):
  *   { "enabled", "host", "port", "clientId", "username", "password",
  *     "keepAliveSec", "qos", "baseTopic", "tls": { "enabled", "verifyServer" },
+ *     "json": { "enabled" },                      JSON publishing (default on)
+ *     "sparkplug": { "enabled", "clientId", "groupId", "edgeNodeId", "primaryHostId",
+ *                    "groups": [...], "minIntervalMs", "deadbands": { tag: number } },  design 04 §5
  *     "rules": [ { "name", "enabled", "topic", "method",
  *                  "periodSec", "align",                        periodic
  *                  "trigger": {...}, "edge",                    bit
@@ -53,6 +56,11 @@
 #define MQC_TOPIC_LEN        97      /* base topic and rule topic, 96 + NUL */
 #define MQC_NAME_LEN         33      /* rule name, 32 + NUL */
 #define MQC_TAG_LEN          64      /* = MDCU_TAG_ID_LEN */
+#define MQC_SPB_ID_LEN       65      /* group, edge node, primary host id: 64 + NUL */
+#define MQC_SPB_MAX_GROUPS   32
+#define MQC_SPB_MAX_DEADBANDS 64
+#define MQC_SPB_DEFAULT_GROUP "flexidon"
+#define MQC_SPB_MIN_INTERVAL_MS 1000
 
 typedef enum { MQC_PERIODIC = 0, MQC_BIT, MQC_LEAVE_RANGE, MQC_ENTER_RANGE } mqc_method_t;
 typedef enum { MQC_EDGE_RISING = 1, MQC_EDGE_FALLING = 2, MQC_EDGE_BOTH = 3 } mqc_edge_t;
@@ -102,6 +110,20 @@ typedef struct {
     char       base_topic[MQC_TOPIC_LEN]; /* "" = flexidon/<client id> */
     bool       tls;
     bool       tls_verify;
+    bool       json_enabled;            /* "json.enabled", default true (design 04) */
+    struct {
+        bool     enabled;
+        char     client_id[MQC_ID_LEN];         /* "" = <client id>-spb */
+        char     group_id[MQC_SPB_ID_LEN];      /* default MQC_SPB_DEFAULT_GROUP */
+        char     edge_node_id[MQC_SPB_ID_LEN];  /* "" = the client id */
+        char     primary_host_id[MQC_SPB_ID_LEN]; /* "" = none */
+        bool     has_groups;                    /* false: every tag group except mqtt */
+        char     groups[MQC_SPB_MAX_GROUPS][MQC_TAG_LEN];
+        uint32_t n_groups;
+        uint32_t min_interval_ms;
+        struct { char tag[MQC_TAG_LEN]; double value; } deadbands[MQC_SPB_MAX_DEADBANDS];
+        uint32_t n_deadbands;
+    } spb;
     mqc_rule_t rules[MQC_MAX_RULES];
     uint32_t   n_rules;
 } mqc_config_t;
@@ -129,6 +151,13 @@ struct json_object *mqc_to_json(const mqc_config_t *c, bool with_secret);
 void mqc_default_client_id(char *out, size_t n);
 /* The client id and base topic in use, with the defaults filled in. */
 void mqc_client_id(const mqc_config_t *c, char *out, size_t n);
+/* Sparkplug client id and edge node id in use (design 04 §5). */
+void mqc_spb_client_id(const mqc_config_t *c, char *out, size_t n);
+void mqc_spb_edge_node_id(const mqc_config_t *c, char *out, size_t n);
+/* Is this tag group published over Sparkplug? (never "mqtt" by default) */
+bool mqc_spb_group_on(const mqc_config_t *c, const char *group);
+/* Deadband for a tag, 0 if none. */
+double mqc_spb_deadband(const mqc_config_t *c, const char *tag_id);
 void mqc_base_topic(const mqc_config_t *c, char *out, size_t n);
 /* Full topic of a rule: <base>/<topic> or <base>/data/<name>. */
 void mqc_rule_topic(const mqc_config_t *c, const mqc_rule_t *r, char *out, size_t n);

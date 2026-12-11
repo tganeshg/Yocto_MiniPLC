@@ -4,7 +4,12 @@
  *   GET  /api/config/mqtt          settings; never the password, only `passwordSet`.
  *                                  Before the first save: `saved: false` and the
  *                                  suggested rules (one per tag group). Also
- *                                  `defaults` {clientId, baseTopic} and `limits`.
+ *                                  `defaults` {clientId, baseTopic, sparkplugClientId,
+ *                                  edgeNodeId, groupId, minIntervalMs}, `limits`, and
+ *                                  `tagGroups` (the groups there are now). Design 04:
+ *                                  `json` {enabled} and `sparkplug` {enabled, clientId,
+ *                                  groupId, edgeNodeId, primaryHostId, groups,
+ *                                  minIntervalMs, deadbands}.
  *   POST /api/config/mqtt          the same shape; 400 {error: "rules[0].low: must be
  *                                  below high"}. Leaving out `password` keeps the
  *                                  stored one, "" clears it. Restarts mqtt-publisher.
@@ -23,7 +28,7 @@ export const getMqttStatus = () => api.get("/config/mqtt/status");
 
 /** Sends the settings. `password`: undefined keeps the stored one, "" clears it. */
 export function saveMqttConfig(cfg, password, tlsFiles) {
-  const { passwordSet, defaults, limits, saved, fileError, tlsFiles: _stored, ...body } = cfg;   // eslint-disable-line no-unused-vars
+  const { passwordSet, defaults, limits, saved, fileError, tagGroups, tlsFiles: _stored, ...body } = cfg;   // eslint-disable-line no-unused-vars
   delete body.password;
   if (password !== undefined) body.password = password;
   if (tlsFiles && Object.keys(tlsFiles).length) body.tlsFiles = tlsFiles;   // PEM text; "" removes

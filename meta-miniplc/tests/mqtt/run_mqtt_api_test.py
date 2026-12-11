@@ -160,6 +160,7 @@ TLSDIR = "/etc/plc/mqtt"
 had_tls_dir = ssh(f"[ -d {TLSDIR} ] && echo yes").strip() == "yes"
 if had_tls_dir:
     ssh(f"rm -rf /home/root/mqtt-tls.bak; cp -a {TLSDIR} /home/root/mqtt-tls.bak")
+ssh(f"rm -rf {TLSDIR}")          # the TLS part starts with no files; the user's come back at the end
 
 try:
     print("== before any save")
@@ -173,6 +174,11 @@ try:
     check(g["defaults"]["clientId"].startswith("flexidon-") and g["defaults"]["baseTopic"] == "flexidon/" + g["defaults"]["clientId"],
           "defaults: client id from the MAC, base topic", g["defaults"])
     check(g["limits"]["rules"] == 16 and g["limits"]["buffer"] == 1024, "limits")
+    d = g["defaults"]
+    check(d["sparkplugClientId"] == d["clientId"] + "-spb" and d["edgeNodeId"] == d["clientId"] and d["groupId"] == "flexidon"
+          and d["minIntervalMs"] == 1000, "Sparkplug defaults (design 04 §5)", d)
+    check(g["json"] == {"enabled": True} and g["sparkplug"]["enabled"] is False and "sys" in g["tagGroups"]
+          and "mqtt" not in g["tagGroups"], "JSON on, Sparkplug off, tag groups listed", (g["json"], g["sparkplug"], g["tagGroups"]))
     check("password" not in g and g["passwordSet"] is False, "no password")
     st = wait_state("off", 6)
     check(st["state"] == "off" and st["running"] is True, "status: off, publisher running", st)
@@ -186,7 +192,12 @@ try:
     for change, field in (({"port": 0}, "port"), ({"baseTopic": "a/#"}, "baseTopic"),
                           ({"rules": [dict(good["rules"][1], low=50, high=40)]}, "rules[0].low"),
                           ({"rules": [dict(good["rules"][0], periodSec=0)]}, "rules[0].periodSec"),
-                          ({"rules": [dict(good["rules"][0], method="sometimes")]}, "rules[0].method")):
+                          ({"rules": [dict(good["rules"][0], method="sometimes")]}, "rules[0].method"),
+                          ({"json": {"enabled": False}}, "json.enabled"),
+                          ({"sparkplug": {"enabled": True, "clientId": "fxapi-pi"}}, "sparkplug.clientId"),
+                          ({"sparkplug": {"groupId": "a/b"}}, "sparkplug.groupId"),
+                          ({"sparkplug": {"minIntervalMs": 50}}, "sparkplug.minIntervalMs"),
+                          ({"sparkplug": {"deadbands": {"sys.cpu_temp": -1}}}, "sparkplug.deadbands.sys.cpu_temp")):
         code, r = call("/config/mqtt", dict(good, **change))
         check(code == 400 and (r or {}).get("error", "").startswith(field), f"{change} -> 400 \"{(r or {}).get('error')}\"")
     check(ssh(f"[ -e {CFG} ] && echo yes").strip() == "", "nothing saved")

@@ -159,6 +159,26 @@ static int get_settings(struct mg_connection *conn)
     mqc_base_topic(&s_cfg, base, sizeof(base));
     memcpy(s_cfg.base_topic, keep, sizeof(keep));
     json_object_object_add(d, "baseTopic", json_object_new_string(base));
+    {                                               /* design 04 §5: Sparkplug defaults for this client id */
+        mqc_config_t *t = &s_cfg;
+        char spb_keep[MQC_ID_LEN], node_keep[MQC_SPB_ID_LEN], v[MQC_ID_LEN + 8];
+        memcpy(spb_keep, t->spb.client_id, sizeof(spb_keep));
+        memcpy(node_keep, t->spb.edge_node_id, sizeof(node_keep));
+        t->spb.client_id[0] = t->spb.edge_node_id[0] = 0;
+        mqc_spb_client_id(t, v, sizeof(v));
+        json_object_object_add(d, "sparkplugClientId", json_object_new_string(v));
+        mqc_spb_edge_node_id(t, v, sizeof(v));
+        json_object_object_add(d, "edgeNodeId", json_object_new_string(v));
+        memcpy(t->spb.client_id, spb_keep, sizeof(spb_keep));
+        memcpy(t->spb.edge_node_id, node_keep, sizeof(node_keep));
+        json_object_object_add(d, "groupId", json_object_new_string(MQC_SPB_DEFAULT_GROUP));
+        json_object_object_add(d, "minIntervalMs", json_object_new_int(MQC_SPB_MIN_INTERVAL_MS));
+        static char tg[MQC_SPB_MAX_GROUPS][MQC_TAG_LEN];
+        uint32_t ng = tag_groups(tg, MQC_SPB_MAX_GROUPS);
+        struct json_object *ga = json_object_new_array();
+        for (uint32_t i = 0; i < ng; i++) json_object_array_add(ga, json_object_new_string(tg[i]));
+        json_object_object_add(o, "tagGroups", ga);
+    }
     json_object_object_add(o, "defaults", d);
     json_object_object_add(o, "tlsFiles", tls_files_json());
     json_object_object_add(o, "saved", json_object_new_boolean(saved));

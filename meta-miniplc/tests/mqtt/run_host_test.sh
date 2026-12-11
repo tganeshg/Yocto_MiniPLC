@@ -47,6 +47,7 @@ echo "== sparkplug encoder"; ./spb_encode_test || rc=1; python3 "$HERE/spb_check
 echo "== publisher"; python3 "$HERE/publisher_test.py" "$OUT/mqtt-publisher" "$OUT/pool_tool" "$MQ/bin" "$OUT" || rc=1
 echo "== tls"; python3 "$HERE/tls_test.py" "$OUT/mqtt-publisher" "$MQ/bin" "$OUT" || rc=1
 echo "== outage"; python3 "$HERE/outage_test.py" "$OUT/link_tool" "$MQ/bin" "$OUT" || rc=1
+echo "== two links"; python3 "$HERE/links_test.py" "$OUT/link_tool" "$MQ/bin" "$OUT" || rc=1
 rm -f /dev/shm/mdcu_mqtttest*
 [ $rc = 0 ] && echo "ALL PASS" || echo "FAILED"
 exit $rc

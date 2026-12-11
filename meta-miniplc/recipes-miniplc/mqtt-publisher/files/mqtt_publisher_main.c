@@ -64,6 +64,9 @@ static char         g_base[MQC_TOPIC_LEN + 80];
 static mql_status_t g_last;
 static char         g_client_id[MQC_ID_LEN];
 static int64_t      g_last_fire_ms;
+static mql_t       *g_json;                   /* the JSON link (design 03) */
+static char        *g_meta;                   /* retained <base>/meta, sent on every connect */
+static char         g_status_topic[MQC_TOPIC_LEN + 96], g_meta_topic[MQC_TOPIC_LEN + 96];
 static unsigned     g_ticks;
 static char         g_cfg_err[256];
 
@@ -122,8 +125,21 @@ static void publish_meta(void)
         json_object_object_add(json_object_array_get_idx(rules, i), "fullTopic", json_object_new_string(g_rules[i].topic));
     json_object_object_add(o, "rules", rules);
     json_object_put(all);
-    mql_set_meta(json_object_to_json_string_ext(o, JSON_C_TO_STRING_PLAIN));
+    free(g_meta);
+    g_meta = strdup(json_object_to_json_string_ext(o, JSON_C_TO_STRING_PLAIN));
     json_object_put(o);
+    if (g_meta && g_json) (void)mql_publish(g_json, g_meta_topic, g_meta, strlen(g_meta), 1, true);   /* if connected */
+}
+
+/* After each connect, before the queue goes out: retained status and meta. */
+static void json_connected(void)
+{
+    char st[160];
+    snprintf(st, sizeof(st), "{\"online\":true,\"fw\":\"%s\",\"ts\":%lld}", MQTT_PUBLISHER_VERSION,
+             (long long)clock_ms(CLOCK_REALTIME));
+    (void)mql_publish(g_json, g_status_topic, st, strlen(st), 1, true);
+    if (g_meta) (void)mql_publish(g_json, g_meta_topic, g_meta, strlen(g_meta), 1, true);
+    mql_release(g_json);
 }
 
 static void resolve_all(void)
@@ -158,7 +174,7 @@ static void send_data(rule_rt_t *r, struct json_object *cause, uint32_t suppress
     if (regs) json_object_object_add(o, "registers", regs);
     const char *s = json_object_to_json_string_ext(o, JSON_C_TO_STRING_PLAIN);
     size_t len = strlen(s);
-    if (mql_push(r->topic, s, len) < 0 && len > MQL_MAX_PAYLOAD)
+    if (mql_push(g_json, r->topic, s, len) < 0 && len > MQL_MAX_PAYLOAD)
         fprintf(stderr, "[MQTT] rule %s: message of %zu bytes is over %d, not sent\n", r->cfg->name, len, MQL_MAX_PAYLOAD);
     r->fired++;
     r->suppressed += suppressed;
@@ -253,7 +269,7 @@ static uint16_t err_code(mql_err_t e)
 
 static const char *state_name(const mql_status_t *s)
 {
-    if (!g_on) return "off";
+    if (!g_on || !g_json) return "off";
     if (s->connected) return "connected";
     return s->err == MQL_E_NONE ? "connecting" : "error";
 }
@@ -273,7 +289,7 @@ static void status_pool(const mql_status_t *s, int64_t wall)
         g_tag_gen = gen;
         for (int i = 0; i < 4; i++) g_tag_ok[i] = mdcu_tag_find(k_tag_ids[i], &g_tag[i]) == 0;
     }
-    uint16_t flags = (g_on ? MDCU_SYS_MQT_FLAG_ENABLED : 0) | (s->connected ? MDCU_SYS_MQT_FLAG_CONNECTED : 0) |
+    uint16_t flags = (g_on && g_json ? MDCU_SYS_MQT_FLAG_ENABLED : 0) | (s->connected ? MDCU_SYS_MQT_FLAG_CONNECTED : 0) |
                      (wall < CLOCK_SET_MS ? MDCU_SYS_MQT_FLAG_NO_CLOCK : 0);
     uint16_t rules = 0;
     for (uint32_t i = 0; g_on && i < g_cfg.n_rules; i++) rules += g_cfg.rules[i].enabled;
@@ -306,6 +322,7 @@ static void status_file(const mql_status_t *s, int64_t wall)
     json_object_object_add(o, "pid", json_object_new_int((int)getpid()));
     json_object_object_add(o, "fw", json_object_new_string(MQTT_PUBLISHER_VERSION));
     json_object_object_add(o, "enabled", json_object_new_boolean(g_on));
+    json_object_object_add(o, "jsonEnabled", json_object_new_boolean(g_on && g_json));
     json_object_object_add(o, "state", json_object_new_string(state_name(s)));
     if (g_cfg_err[0]) json_object_object_add(o, "configError", json_object_new_string(g_cfg_err));
     if (g_on) {
@@ -354,7 +371,7 @@ static void write_status(void)
 {
     mql_status_t s;
     memset(&s, 0, sizeof(s));
-    if (g_on) mql_status(&s);
+    if (g_on && g_json) mql_status(g_json, &s);
     int64_t wall = clock_ms(CLOCK_REALTIME);
     status_pool(&s, wall);
     status_file(&s, wall);
@@ -365,7 +382,8 @@ static void write_status(void)
 static void log_status_changes(void)
 {
     mql_status_t s;
-    mql_status(&s);
+    if (!g_json) return;
+    mql_status(g_json, &s);
     if (s.dropped > g_last.dropped)
         fprintf(stderr, "[MQTT] queue full: %llu oldest messages dropped so far\n", (unsigned long long)s.dropped);
     g_last = s;
@@ -390,9 +408,20 @@ static void init(void)
         mqc_rule_topic(&g_cfg, &g_cfg.rules[i], g_rules[i].topic, sizeof(g_rules[i].topic));
     }
     resolve_all();
-    if (mql_start(&g_cfg, id, g_base) != 0) {
-        fprintf(stderr, "[MQTT] cannot start the link\n");
-        return;
+    snprintf(g_status_topic, sizeof(g_status_topic), "%s/status", g_base);
+    snprintf(g_meta_topic, sizeof(g_meta_topic), "%s/meta", g_base);
+    static const char offline[] = "{\"online\":false}";
+    mql_opts_t o = { .name = "MQTT", .client_id = id, .qos = g_cfg.qos,
+                     .will_topic = g_status_topic, .will = offline, .will_len = sizeof(offline) - 1,
+                     .will_qos = 1, .will_retain = true };
+    if (g_cfg.json_enabled) {
+        g_json = mql_start(&g_cfg, &o);
+        if (!g_json) {
+            fprintf(stderr, "[MQTT] cannot start the link\n");
+            return;
+        }
+    } else {
+        fprintf(stderr, "[MQTT] JSON publishing is off\n");
     }
     g_on = true;
     publish_meta();
@@ -410,9 +439,12 @@ static void tick(void)
         publish_meta();
     }
     int64_t wall = clock_ms(CLOCK_REALTIME), mono = clock_ms(CLOCK_MONOTONIC);
-    for (uint32_t i = 0; i < g_cfg.n_rules; i++)
-        if (g_rules[i].cfg->enabled) sample_rule(&g_rules[i], wall, mono);
-    mql_pump();
+    if (g_json) {
+        if (mql_take_connect(g_json)) json_connected();
+        for (uint32_t i = 0; i < g_cfg.n_rules; i++)
+            if (g_rules[i].cfg->enabled) sample_rule(&g_rules[i], wall, mono);
+        mql_pump(g_json);
+    }
     log_status_changes();
 }
 
@@ -424,7 +456,11 @@ static void deinit(void)
     }
     unlink(g_status_path);
     if (!g_on) return;
-    mql_stop();
+    static const char offline[] = "{\"online\":false}";
+    if (g_json) mql_stop(g_json, g_status_topic, offline, sizeof(offline) - 1, true);
+    g_json = NULL;
+    free(g_meta);
+    g_meta = NULL;
     for (uint32_t i = 0; i < g_cfg.n_rules; i++)
         if (g_rules[i].held_cause) json_object_put(g_rules[i].held_cause);
     g_on = false;
