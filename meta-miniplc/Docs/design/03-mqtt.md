@@ -168,7 +168,7 @@ exists (`sys`, `io`, `plc`, `meter1`, `modbus1`), every 10 s, aligned, each on
 | Hysteresis `h` | To count as having *left*, the value must pass `low − h` or `high + h`; to count as *back inside*, it must be within `low + h .. high − h`. Stops a value that hovers at 100.0 / 100.1 from publishing every second. Default 0 = exactly as asked |
 | Sampling | Triggers are checked **every 100 ms**. A bit pulse shorter than about 100 ms can be missed; a PLC should hold a trigger bit for at least 200 ms (or latch it and reset it later). Drivers update their tags slower than that anyway (Modbus, DLMS poll period) |
 | Quality | An edge or crossing counts only between **two good samples** of the control value. If it turns bad or stale, the rule waits; when good again, the new value is the starting point and nothing is published for the gap. So a meter reconnecting does not send a false alarm |
-| Start | After start, saving the settings or the control value turning good again, the first good value is the starting point. For `leave_range` / `enter_range`: **if the first value already meets the condition, publish once** (the subscriber learns the current situation). For `bit`: nothing until a real edge |
+| Start | After start or saving the settings (the publisher restarts), the first good value is the starting point. For `leave_range` / `enter_range`: **if that first value already meets the condition, publish once** (the subscriber learns the current situation); this holds even if the value was bad at start and turns good later. For `bit`: nothing until a real edge. A value that turns good again *after* a gap follows the Quality row: no publish |
 | Flooding | At most **one publish per second per event rule**. Further triggers within that second are counted (`suppressed` in the message and on the status page), and the last state is published at the end of the second, so the final state is never lost |
 | Order | Event messages and periodic messages share the same queue and buffer, in the order they were made |
 
@@ -330,3 +330,22 @@ bit triggers toggled by the PLC every 200 ms), a broker that drops the link ever
   retained message; a closed port gives "Connection refused" and an unknown host
   "Lookup error", both exit 1. Not yet in `packagegroup-miniplc` (no service until
   step 2).
+
+### Step 1: settings and trigger logic, done 2026-12-11
+
+- `mqtt-common/mqtt_config.{c,h}`: the whole document of §5 and §6 with every check;
+  errors name the field (`rules[2].low: must be below high`). Tag names are checked
+  for form only. Round trip document → settings → document is exact; the REST form
+  leaves the password out and says `passwordSet`.
+- `mqtt-common/mqtt_rules.{c,h}`: periodic, bit, leave and enter range, the
+  once-per-second limit, register values. Pure functions, no clock and no I/O.
+- `tests/mqtt/run_host_test.sh`: 123 settings checks and 89 rule checks, under the
+  address and undefined-behaviour sanitizers, ALL PASS. Both files also compile for
+  the Pi with `-Wall -Wextra -Werror`.
+- **Different:** the §6.6 Start row also said "the control value turning good again",
+  which contradicted the Quality row and decision 8. Corrected: only the first good
+  value since start can publish at once; after a gap there is no publish.
+- **Added:** a period on a whole boundary at start publishes at once (aligned rule
+  started at exactly :00); otherwise the first periodic publish is at the first
+  boundary after start, as §6.1 says.
+
