@@ -383,3 +383,21 @@ bit triggers toggled by the PLC every 200 ms), a broker that drops the link ever
   again in its saved mode; the PLC came back in Run with a worst start of 174 µs, and
   the probe itself improved (worst 155 µs instead of about 250 µs).
 
+### Step 3: buffer and outages, done 2026-12-11
+
+- `tests/mqtt/outage_test.py` (in `run_host_test.sh`) drives the real link and queue
+  (`host/link_tool.c`) against the test broker, which is stopped, restarted and
+  killed. The subscriber keeps a stored session and the broker saves its state, so
+  anything missing was lost by the publisher. 36 checks: 20 messages/s at most; 100
+  messages during an outage all arrive, in order, after `status` and `meta`; 1500
+  messages: exactly 476 dropped, the newest 1024 arrive in order (51 s at 20/s);
+  broker killed after 100 of 300 backlog messages: none lost, in order; reasons
+  `lost` / `refused` / `timeout`; a clean stop publishes `offline`.
+- `mqtt_queue_test.c`: the queue on its own, 22 checks (out-of-order acks, requeue,
+  dropping a message in flight, wrapping, 8 kB payloads).
+- **Changed:** the connect is now non-blocking (`mosquitto_connect_async`). Before, a
+  broker address that never answers held the network thread in the kernel's connect
+  for about 2 minutes, and a stop waited for it. Now such a broker gives up after the
+  keep-alive with the reason `timeout`, and a stop takes 0.1 s. Only a name lookup
+  can still block; the stop then does not wait for the thread.
+

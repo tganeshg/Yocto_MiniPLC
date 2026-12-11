@@ -122,7 +122,10 @@ static void *net_thread(void *arg)
     pthread_mutex_lock(&L.mx);
     while (!L.stop) {
         pthread_mutex_unlock(&L.mx);
-        int rc = first ? mosquitto_connect(L.m, L.host, L.port, L.keepalive) : mosquitto_reconnect(L.m);
+        /* Non-blocking TCP connect: a host that never answers times out after the
+         * keep-alive in the loop below, and a stop is seen within 200 ms. Only the
+         * name lookup still blocks (mql_stop does not wait for it). */
+        int rc = first ? mosquitto_connect_async(L.m, L.host, L.port, L.keepalive) : mosquitto_reconnect_async(L.m);
         int saved = errno;
         pthread_mutex_lock(&L.mx);
         if (rc != MOSQ_ERR_SUCCESS) {
@@ -145,8 +148,13 @@ static void *net_thread(void *arg)
         L.st.connected = false;
         mqq_requeue(&L.q);
         if (L.stop) break;
-        if (L.st.err == MQL_E_NONE || was) { errno = saved; set_err_rc(rc); }
-        fprintf(stderr, "[MQTT] link to %s:%d down: %s; next try in %d s\n", L.host, L.port, L.st.err_text, L.backoff_s);
+        if (L.st.err == MQL_E_NONE || was) {
+            errno = saved;
+            if (!was && rc == MOSQ_ERR_KEEPALIVE) set_err(MQL_E_TIMEOUT, "no answer from the broker");
+            else set_err_rc(rc);
+        }
+        fprintf(stderr, "[MQTT] %s %s:%d%s: %s; next try in %d s\n", was ? "link to" : "cannot connect to", L.host, L.port,
+                was ? " down" : "", L.st.err_text, L.backoff_s);
         backoff_wait();
     }
     pthread_mutex_unlock(&L.mx);
@@ -199,7 +207,17 @@ void mql_stop(void)
     L.stop = true;
     pthread_cond_broadcast(&L.cv);
     pthread_mutex_unlock(&L.mx);
-    if (L.running) pthread_join(L.thread, NULL);
+    if (L.running) {
+        /* The thread leaves within 200 ms, unless it is stuck in a name lookup:
+         * then leave it, the process is ending anyway. */
+        struct timespec t;
+        clock_gettime(CLOCK_REALTIME, &t);
+        t.tv_sec += 2;
+        if (pthread_timedjoin_np(L.thread, NULL, &t) != 0) {
+            fprintf(stderr, "[MQTT] network thread busy (name lookup?); not waiting for it\n");
+            return;
+        }
+    }
     mosquitto_destroy(L.m);
     mosquitto_lib_cleanup();
     L.m = NULL;

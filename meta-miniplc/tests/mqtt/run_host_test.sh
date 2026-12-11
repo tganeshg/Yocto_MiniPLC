@@ -22,6 +22,7 @@ echo "b8:27:eb:80:1a:cf" > mac
 gcc "${F[@]}" -I"$CACHE/include" -DMQC_MAC_FILE="\"$OUT/mac\"" -o config_test "$HERE/host/mqtt_config_test.c" "$SRC/mqtt_config.c" \
     "$CACHE/lib/libjson-c.a" -lm
 gcc "${F[@]}" -I"$CACHE/include" -o rules_test "$HERE/host/mqtt_rules_test.c" "$SRC/mqtt_rules.c" -lm
+gcc "${F[@]}" -I"$LAYER/recipes-miniplc/mqtt-publisher/files" -o queue_test "$HERE/host/mqtt_queue_test.c" "$LAYER/recipes-miniplc/mqtt-publisher/files/mqtt_queue.c"
 
 R="$LAYER/recipes-miniplc"
 MQ="$LAYER/../build/tmp/sysroots-components/x86_64/mosquitto-native/usr"
@@ -32,12 +33,17 @@ gcc "${F[@]}" -I"$CACHE/include" -I"$R/mqtt-publisher/files" -I"$R/driver-common
     "$R/driver-common/driver_main.c" "${POOL[@]}" "$CACHE/lib/libjson-c.a" \
     -L"$MQ/lib" -lmosquitto -Wl,-rpath,"$MQ/lib" -lpthread -lrt -lm
 gcc "${F[@]}" -o pool_tool "$HERE/host/pool_tool.c" "${POOL[@]}" -lpthread -lrt -lm
+gcc "${F[@]}" -I"$CACHE/include" -I"$R/mqtt-publisher/files" -I"$MQ/include" -o link_tool "$HERE/host/link_tool.c" \
+    "$R"/mqtt-publisher/files/mqtt_{link,queue}.c "$SRC/mqtt_config.c" "$CACHE/lib/libjson-c.a" \
+    -L"$MQ/lib" -lmosquitto -Wl,-rpath,"$MQ/lib" -lpthread -lm
 rm -f /dev/shm/mdcu_mqtttest*
 
 rc=0
 echo "== settings"; ./config_test "$OUT" || rc=1
 echo "== rules"; ./rules_test || rc=1
+echo "== queue"; ./queue_test || rc=1
 echo "== publisher"; python3 "$HERE/publisher_test.py" "$OUT/mqtt-publisher" "$OUT/pool_tool" "$MQ/bin" "$OUT" || rc=1
+echo "== outage"; python3 "$HERE/outage_test.py" "$OUT/link_tool" "$MQ/bin" "$OUT" || rc=1
 rm -f /dev/shm/mdcu_mqtttest*
 [ $rc = 0 ] && echo "ALL PASS" || echo "FAILED"
 exit $rc
