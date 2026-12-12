@@ -19,6 +19,15 @@ static int parse(const char *text)
     return rc;
 }
 
+/* The same for a Sparkplug document. */
+static int sparse(const char *text)
+{
+    struct json_object *d = json_tokener_parse(text);
+    int rc = mqc_spb_parse(d, &cfg, err, sizeof(err));
+    if (d) json_object_put(d);
+    return rc;
+}
+
 /* A minimal valid document with one rule inserted. */
 static int rule(const char *rule_json)
 {
@@ -194,58 +203,94 @@ static void test_data(void)
     CHECK(mqc_tag_item_matches("io.di1", "io.di1") && !mqc_tag_item_matches("io.di1", "io.di10"), "exact id");
 }
 
-/* design 04 §5 */
+/* design 04 §5: the Sparkplug document, its own broker */
 static void test_sparkplug(void)
 {
-    OK(parse("{}"));
-    CHECK(cfg.json_enabled && !cfg.spb.enabled && !strcmp(cfg.spb.group_id, "flexidon") && cfg.spb.min_interval_ms == 1000
-          && !cfg.spb.has_groups && cfg.spb.n_deadbands == 0, "sparkplug defaults; JSON on without the key");
-    char a[80];
-    OK(parse("{\"clientId\":\"dev7\",\"sparkplug\":{\"enabled\":true}}"));
-    mqc_spb_client_id(&cfg, a, sizeof(a));
-    CHECK(!strcmp(a, "dev7-spb"), "default spb client id %s", a);
+    char a[200];
+    OK(sparse("{}"));
+    CHECK(cfg.kind == MQC_KIND_SPB && !cfg.enabled && !cfg.host[0] && cfg.port == 1883 && cfg.keepalive_s == 30 && !cfg.tls && cfg.tls_verify,
+          "sparkplug defaults: off, no broker");
+    CHECK(!strcmp(cfg.spb.group_id, "flexidon") && cfg.spb.min_interval_ms == 1000 && !cfg.spb.has_groups && cfg.spb.n_deadbands == 0,
+          "sparkplug defaults: group, interval");
+    mqc_client_id(&cfg, a, sizeof(a));
+    CHECK(!strncmp(a, "flexidon-", 9) && !strcmp(a + strlen(a) - 4, "-spb"), "default client id %s", a);
     mqc_spb_edge_node_id(&cfg, a, sizeof(a));
-    CHECK(!strcmp(a, "dev7"), "default edge node id %s", a);
+    CHECK(!strncmp(a, "flexidon-", 9) && !strstr(a, "-spb"), "default edge node id %s", a);
     CHECK(mqc_spb_group_on(&cfg, "meter1") && mqc_spb_group_on(&cfg, "sys") && !mqc_spb_group_on(&cfg, "mqtt"),
           "every group but mqtt by default");
-    OK(parse("{\"enabled\":true,\"host\":\"h\",\"json\":{\"enabled\":false},\"sparkplug\":{\"enabled\":true}}"));
-    CHECK(!cfg.json_enabled && cfg.spb.enabled, "Sparkplug only: no rules needed");
-    BAD(parse("{\"enabled\":true,\"host\":\"h\",\"json\":{\"enabled\":false}}"), "json.enabled: JSON or Sparkplug B");
-    OK(parse("{\"enabled\":false,\"json\":{\"enabled\":false}}"));
-    BAD(parse("{\"enabled\":true,\"host\":\"h\",\"sparkplug\":{\"enabled\":true}}"), "rules: at least one rule when JSON");
-    BAD(parse("{\"json\":true}"), "json: must be an object");
-    BAD(parse("{\"sparkplug\":[]}"), "sparkplug: must be an object");
-    BAD(parse("{\"clientId\":\"a\",\"sparkplug\":{\"enabled\":true,\"clientId\":\"a\"}}"), "sparkplug.clientId: must differ");
-    OK(parse("{\"clientId\":\"a\",\"sparkplug\":{\"enabled\":false,\"clientId\":\"a\"}}"));
-    BAD(parse("{\"clientId\":\"a/b\",\"sparkplug\":{\"enabled\":true}}"), "sparkplug.edgeNodeId: needed");
-    OK(parse("{\"clientId\":\"a/b\",\"sparkplug\":{\"enabled\":true,\"edgeNodeId\":\"ab\"}}"));
-    BAD(parse("{\"sparkplug\":{\"groupId\":\"a/b\"}}"), "sparkplug.groupId");
-    BAD(parse("{\"sparkplug\":{\"groupId\":\"\"}}"), "sparkplug.groupId");
-    BAD(parse("{\"sparkplug\":{\"groupId\":\"a+\"}}"), "sparkplug.groupId");
-    BAD(parse("{\"sparkplug\":{\"edgeNodeId\":\"a b\"}}"), "sparkplug.edgeNodeId");
-    BAD(parse("{\"sparkplug\":{\"primaryHostId\":\"#\"}}"), "sparkplug.primaryHostId");
+    OK(sparse("{\"enabled\":true,\"host\":\"scada\",\"port\":1999,\"clientId\":\"a/b\",\"username\":\"u2\",\"password\":\"p2\",\"keepAliveSec\":20,"
+              "\"tls\":{\"enabled\":true,\"verifyServer\":false}}"));
+    CHECK(cfg.enabled && !strcmp(cfg.host, "scada") && cfg.port == 1999 && !strcmp(cfg.client_id, "a/b") && !strcmp(cfg.username, "u2")
+          && !strcmp(cfg.password, "p2") && cfg.keepalive_s == 20 && cfg.tls && !cfg.tls_verify, "its own broker; no rules needed");
+    mqc_client_id(&cfg, a, sizeof(a));
+    CHECK(!strcmp(a, "a/b"), "client id as given");
+    mqc_tls_path(&cfg, MQC_TLS_KEY, a, sizeof(a));
+    CHECK(!strcmp(a, "/etc/plc/sparkplug/key.pem"), "its own certificate folder: %s", a);
+    OK(sparse("{\"tls\":{\"enabled\":true}}"));
+    CHECK(cfg.port == 8883, "TLS: port 8883 by default");
+    BAD(sparse("{\"enabled\":true}"), "host: is required");
+    BAD(sparse("{\"port\":0}"), "port:");
+    BAD(sparse("{\"host\":\"a b\"}"), "host:");
+    BAD(sparse("{\"enabled\":1}"), "enabled: must be true or false");
+    BAD(sparse("{\"groupId\":\"a/b\"}"), "groupId");
+    BAD(sparse("{\"groupId\":\"\"}"), "groupId");
+    BAD(sparse("{\"groupId\":\"a+\"}"), "groupId");
+    BAD(sparse("{\"edgeNodeId\":\"a b\"}"), "edgeNodeId");
+    BAD(sparse("{\"primaryHostId\":\"#\"}"), "primaryHostId");
     char longid[100];
     memset(longid, 'x', 65);
     longid[65] = '\0';
     char doc[300];
-    snprintf(doc, sizeof(doc), "{\"sparkplug\":{\"groupId\":\"%s\"}}", longid);
-    BAD(parse(doc), "sparkplug.groupId: is longer than 64");
-    BAD(parse("{\"sparkplug\":{\"minIntervalMs\":99}}"), "sparkplug.minIntervalMs: must be 100 to 60000");
-    BAD(parse("{\"sparkplug\":{\"minIntervalMs\":60001}}"), "sparkplug.minIntervalMs");
-    OK(parse("{\"sparkplug\":{\"groups\":[\"meter1\",\"plc\"]}}"));
+    snprintf(doc, sizeof(doc), "{\"groupId\":\"%s\"}", longid);
+    BAD(sparse(doc), "groupId: is longer than 64");
+    BAD(sparse("{\"minIntervalMs\":99}"), "minIntervalMs: must be 100 to 60000");
+    BAD(sparse("{\"minIntervalMs\":60001}"), "minIntervalMs");
+    OK(sparse("{\"groups\":[\"meter1\",\"plc\"]}"));
     CHECK(mqc_spb_group_on(&cfg, "meter1") && mqc_spb_group_on(&cfg, "plc") && !mqc_spb_group_on(&cfg, "sys"), "groups listed");
-    OK(parse("{\"sparkplug\":{\"groups\":[]}}"));
+    OK(sparse("{\"groups\":[]}"));
     CHECK(cfg.spb.has_groups && !mqc_spb_group_on(&cfg, "sys"), "empty list: no groups");
-    BAD(parse("{\"sparkplug\":{\"groups\":[\"meter1.a\"]}}"), "sparkplug.groups[0]: a tag group name");
-    BAD(parse("{\"sparkplug\":{\"groups\":[\"a\",\"a\"]}}"), "sparkplug.groups[1]: \"a\" is listed twice");
-    BAD(parse("{\"sparkplug\":{\"groups\":\"a\"}}"), "sparkplug.groups: must be a list");
-    OK(parse("{\"sparkplug\":{\"deadbands\":{\"sys.cpu_temp\":0.5,\"meter1.v\":2}}}"));
+    BAD(sparse("{\"groups\":[\"meter1.a\"]}"), "groups[0]: a tag group name");
+    BAD(sparse("{\"groups\":[\"a\",\"a\"]}"), "groups[1]: \"a\" is listed twice");
+    BAD(sparse("{\"groups\":\"a\"}"), "groups: must be a list");
+    OK(sparse("{\"deadbands\":{\"sys.cpu_temp\":0.5,\"meter1.v\":2}}"));
     CHECK(mqc_spb_deadband(&cfg, "sys.cpu_temp") == 0.5 && mqc_spb_deadband(&cfg, "meter1.v") == 2
           && mqc_spb_deadband(&cfg, "x.y") == 0, "deadbands");
-    BAD(parse("{\"sparkplug\":{\"deadbands\":{\"Bad Tag\":1}}}"), "is not a tag id");
-    BAD(parse("{\"sparkplug\":{\"deadbands\":{\"a.b\":-1}}}"), "sparkplug.deadbands.a.b: must be 0 or more");
-    BAD(parse("{\"sparkplug\":{\"deadbands\":{\"a.b\":\"1\"}}}"), "sparkplug.deadbands.a.b: must be a number");
-    BAD(parse("{\"sparkplug\":{\"enabled\":1}}"), "sparkplug.enabled: must be true or false");
+    BAD(sparse("{\"deadbands\":{\"Bad Tag\":1}}"), "is not a tag id");
+    BAD(sparse("{\"deadbands\":{\"a.b\":-1}}"), "deadbands.a.b: must be 0 or more");
+    BAD(sparse("{\"deadbands\":{\"a.b\":\"1\"}}"), "deadbands.a.b: must be a number");
+
+    /* JSON settings saved by the earlier shared layout still load */
+    OK(parse("{\"json\":{\"enabled\":true},\"sparkplug\":{\"enabled\":false,\"clientId\":\"x\"}}"));
+    mqc_tls_path(&cfg, MQC_TLS_CA, a, sizeof(a));
+    CHECK(cfg.kind == MQC_KIND_JSON && !strcmp(a, "/etc/plc/mqtt/ca.pem"), "JSON keeps its folder: %s", a);
+
+    static mqc_config_t j, k;
+    OK(parse("{\"enabled\":true,\"host\":\"Scada\",\"clientId\":\"x\",\"rules\":[{\"name\":\"p\",\"method\":\"periodic\",\"data\":{\"tags\":[\"io.*\"]}}]}"));
+    j = cfg;
+    OK(sparse("{\"enabled\":true,\"host\":\"scada\",\"clientId\":\"x\"}"));
+    k = cfg;
+    CHECK(mqc_same_client(&j, &k), "same broker, same client id: clash");
+    k.port = 1884;
+    CHECK(!mqc_same_client(&j, &k), "another port: fine");
+    k.port = j.port;
+    k.enabled = false;
+    CHECK(!mqc_same_client(&j, &k), "one off: fine");
+    k.enabled = true;
+    j.client_id[0] = k.client_id[0] = '\0';
+    CHECK(!mqc_same_client(&j, &k), "the default ids differ");
+
+    /* round trip */
+    OK(sparse("{\"enabled\":true,\"host\":\"h\",\"port\":1884,\"clientId\":\"s\",\"username\":\"u\",\"password\":\"pw\",\"groupId\":\"g\",\"edgeNodeId\":\"n\","
+              "\"primaryHostId\":\"ign\",\"groups\":[\"meter1\",\"io\"],\"minIntervalMs\":250,\"deadbands\":{\"meter1.v\":0.25}}"));
+    static mqc_config_t first;
+    first = cfg;
+    struct json_object *o = mqc_to_json(&cfg, true);
+    CHECK(mqc_spb_parse(o, &cfg, err, sizeof(err)) == 0 && !memcmp(&first, &cfg, sizeof(cfg)), "write and read back: the same (%s)", err);
+    CHECK(!strstr(json_object_to_json_string(o), "\"rules\"") && !strstr(json_object_to_json_string(o), "\"qos\""), "no JSON-only keys");
+    json_object_put(o);
+    o = mqc_to_json(&cfg, false);
+    CHECK(!strstr(json_object_to_json_string(o), "pw") && strstr(json_object_to_json_string(o), "\"passwordSet\": true"), "no password for REST");
+    json_object_put(o);
 }
 
 static void test_roundtrip_and_secret(void)
@@ -253,8 +298,7 @@ static void test_roundtrip_and_secret(void)
     const char *doc =
         "{\"enabled\":true,\"host\":\"h\",\"port\":1884,\"clientId\":\"c\",\"username\":\"u\",\"password\":\"pw\","
         "\"keepAliveSec\":60,\"qos\":0,\"baseTopic\":\"b/c\",\"tls\":{\"enabled\":true,\"verifyServer\":false},"
-        "\"json\":{\"enabled\":true},\"sparkplug\":{\"enabled\":true,\"clientId\":\"s\",\"groupId\":\"g\",\"edgeNodeId\":\"n\","
-        "\"primaryHostId\":\"ign\",\"groups\":[\"meter1\",\"io\"],\"minIntervalMs\":250,\"deadbands\":{\"meter1.v\":0.25}},\"rules\":["
+        "\"rules\":["
         "{\"name\":\"p\",\"method\":\"periodic\",\"periodSec\":60,\"align\":false,\"data\":{\"tags\":[\"meter1.*\"]}},"
         "{\"name\":\"b\",\"enabled\":false,\"method\":\"bit\",\"trigger\":{\"register\":6100,\"bit\":2},\"edge\":\"both\",\"data\":{\"registers\":[{\"start\":6000,\"count\":4}]}},"
         "{\"name\":\"r\",\"method\":\"enter_range\",\"topic\":\"x/y\",\"control\":{\"register\":7,\"type\":\"i32\"},\"low\":-5,\"high\":5.5,\"hysteresis\":1,\"data\":{\"tags\":[\"io.di1\"]}}]}";

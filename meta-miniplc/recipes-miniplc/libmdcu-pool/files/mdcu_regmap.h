@@ -118,8 +118,8 @@
 #define MDCU_SYS_MQT_LAST_OK_SEC  (MDCU_RNG_SYS_BASE + 74U)   /* u32, epoch of the last acknowledged message */
 #define MDCU_SYS_MQT_LAST_FIRE_SEC (MDCU_RNG_SYS_BASE + 76U)  /* u32, epoch a rule last fired */
 /* ---- Sparkplug B link of the MQTT publisher (design 04 §4) ----
- * Same rules: valid only while MDCU_SYS_MQT_ALIVE_SEC (one stamp for the process)
- * is recent. CONNECTED, SENT, BUFFERED and DROPPED are also the tags
+ * Writer: the Sparkplug service (mqtt-publisher --sparkplug), a process of its own:
+ * valid only while its stamp MDCU_SYS_SPB_ALIVE_SEC is recent (MDCU_SYS_MQT_ALIVE_MAX_SEC). CONNECTED, SENT, BUFFERED and DROPPED are also the tags
  * mqtt.spb_connected, mqtt.spb_sent, mqtt.spb_buffered and mqtt.spb_dropped. */
 #define MDCU_SYS_SPB_FLAGS        (MDCU_RNG_SYS_BASE + 80U)   /* u16, MDCU_SYS_MQT_FLAG_* (ENABLED, CONNECTED) */
 #define MDCU_SYS_SPB_CONNECTED    (MDCU_RNG_SYS_BASE + 81U)   /* bool */
@@ -132,6 +132,7 @@
 #define MDCU_SYS_SPB_DROPPED      (MDCU_RNG_SYS_BASE + 90U)   /* u32 */
 #define MDCU_SYS_SPB_LAST_OK_SEC  (MDCU_RNG_SYS_BASE + 92U)   /* u32, epoch of the last DATA sent */
 #define MDCU_SYS_SPB_REBIRTHS     (MDCU_RNG_SYS_BASE + 94U)   /* u16, rebirth requests obeyed */
+#define MDCU_SYS_SPB_ALIVE_SEC    (MDCU_RNG_SYS_BASE + 96U)   /* u32, CLOCK_MONOTONIC s, 0 = stopped */
 /* MDCU_SYS_MQT_LAST_ERR: why the last connect failed or the link dropped */
 #define MDCU_MQT_ERR_NONE      0U
 #define MDCU_MQT_ERR_DNS       1U

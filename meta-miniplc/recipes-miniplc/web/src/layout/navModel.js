@@ -4,7 +4,8 @@
  * <Route>s so the nav and the router can never drift apart.
  *
  * A node is either:
- *   - a leaf  : { to, label, icon, end? }            -> NavLink + Route
+ *   - a leaf  : { to, label, icon, end?, title? }    -> NavLink + Route (title: page
+ *               heading when the label alone says too little)
  *   - a group : { label, icon, children: [node...] }  -> collapsible dropdown
  * Groups may nest (Configuration > Industrial Protocols > Modbus).
  *
@@ -41,7 +42,14 @@ export const NAV_MENU = [
         label: "IoT Protocols",
         icon: "bi-cloud",
         children: [
-          { to: "/iot/mqtt", label: "MQTT", icon: "bi-cloud-arrow-up" },
+          {
+            label: "MQTT",
+            icon: "bi-cloud-arrow-up",
+            children: [
+              { to: "/iot/mqtt/json", label: "JSON", title: "MQTT · JSON", icon: "bi-braces" },
+              { to: "/iot/mqtt/sparkplug", label: "Sparkplug B", title: "MQTT · Sparkplug B", icon: "bi-lightning" },
+            ],
+          },
           { to: "/iot/opcua", label: "OPC UA", icon: "bi-cloud" },
         ],
       },

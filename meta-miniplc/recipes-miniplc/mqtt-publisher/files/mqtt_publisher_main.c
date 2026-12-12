@@ -1,14 +1,19 @@
 /*
- * mqtt-publisher --- FlexiDon iX MQTT connector (design 03 JSON, design 04 Sparkplug B).
+ * mqtt-publisher --- FlexiDon iX MQTT connector.
  *
- * Reads /etc/plc/mqtt.json once at start (plc-firmware restarts the service
- * after a save). Every 100 ms it samples the rules' triggers and builds a data
- * message when a rule fires; mqtt_link sends them on its own thread.
- * Status: MDCU_SYS_MQT_* and the tags mqtt.* in the pool (for the HMI and the
- * PLC), and per rule in MQTT_STATUS_FILE (for plc-firmware), twice a second.
+ * One program, two services, each its own process with its own broker, login,
+ * certificates and settings file, so saving or a fault of one never touches the
+ * other's connection or buffer:
+ *   mqtt-publisher               JSON by rules (design 03), /etc/plc/mqtt.json
+ *   mqtt-publisher --sparkplug   Sparkplug B edge node (design 04), /etc/plc/sparkplug.json
  *
- *   mqtt-publisher                    service (supervisor + worker, driver_main)
- *   mqtt-publisher --config FILE [--status FILE]   the same with other files (tests)
+ * The settings are read once at start (plc-firmware restarts the service after a
+ * save). Every 100 ms it samples the rules' triggers (JSON) or the tags (Sparkplug);
+ * mqtt_link sends on its own thread.
+ * Status: MDCU_SYS_MQT_* / MDCU_SYS_SPB_* and the tags mqtt.* in the pool (for the HMI
+ * and the PLC), and in a status file (for plc-firmware), twice a second.
+ *
+ *   mqtt-publisher [--sparkplug] [--config FILE] [--status FILE]   other files (tests)
  *   mqtt-publisher --version
  *   mqtt-publisher --hello HOST [PORT] [BASE]   one retained status message, then exit
  */
@@ -40,6 +45,9 @@
 #ifndef MQTT_STATUS_FILE
 #define MQTT_STATUS_FILE "/run/mqtt-publisher.json"
 #endif
+#ifndef SPB_STATUS_FILE
+#define SPB_STATUS_FILE "/run/sparkplug-publisher.json"
+#endif
 
 typedef struct {
     mqc_rule_t     *cfg;
@@ -54,8 +62,9 @@ typedef struct {
     int64_t         last_fired_ms;     /* wall clock, 0 = never */
 } rule_rt_t;
 
-static const char  *g_config_path = MQC_CONFIG_FILE;
-static const char  *g_status_path = MQTT_STATUS_FILE;
+static bool         g_sparkplug;              /* which service this process is */
+static const char  *g_config_path;
+static const char  *g_status_path;
 static mqc_config_t g_cfg;
 static rule_rt_t    g_rules[MQC_MAX_RULES];
 static bool         g_on;
@@ -273,7 +282,7 @@ static uint16_t err_code(mql_err_t e)
 
 static const char *state_name(const mql_status_t *s)
 {
-    if (!g_on || !g_json) return "off";
+    if (!g_on) return "off";
     if (s->connected) return "connected";
     return s->err == MQL_E_NONE ? "connecting" : "error";
 }
@@ -285,15 +294,26 @@ static void put_tag(int i, const uint16_t *w, uint32_t n)
         g_tag_ok[i] = mdcu_tag_find(k_tag_ids[i], &g_tag[i]) == 0 && mdcu_tag_write(&g_tag[i], w, n) == 0;
 }
 
-static void status_pool(const mql_status_t *s, int64_t wall)
+static void find_tags(void)
 {
-    if (!mdcu_pool_is_open()) return;
     uint32_t gen = mdcu_tag_generation();
     if (gen != g_tag_gen) {
         g_tag_gen = gen;
         for (int i = 0; i < N_TAGS; i++) g_tag_ok[i] = mdcu_tag_find(k_tag_ids[i], &g_tag[i]) == 0;
     }
-    uint16_t flags = (g_on && g_json ? MDCU_SYS_MQT_FLAG_ENABLED : 0) | (s->connected ? MDCU_SYS_MQT_FLAG_CONNECTED : 0) |
+}
+
+static uint32_t alive_stamp(void)
+{
+    uint32_t alive = (uint32_t)(clock_ms(CLOCK_MONOTONIC) / 1000);
+    return alive ? alive : 1u;
+}
+
+static void status_pool_json(const mql_status_t *s, int64_t wall)
+{
+    if (!mdcu_pool_is_open()) return;
+    find_tags();
+    uint16_t flags = (g_on ? MDCU_SYS_MQT_FLAG_ENABLED : 0) | (s->connected ? MDCU_SYS_MQT_FLAG_CONNECTED : 0) |
                      (wall < CLOCK_SET_MS ? MDCU_SYS_MQT_FLAG_NO_CLOCK : 0);
     uint16_t rules = 0;
     for (uint32_t i = 0; g_on && i < g_cfg.n_rules; i++) rules += g_cfg.rules[i].enabled;
@@ -315,11 +335,16 @@ static void status_pool(const mql_status_t *s, int64_t wall)
     if (!g_tag_ok[1]) (void)mdcu_set_u32(MDCU_SYS_MQT_SENT, sent);
     if (!g_tag_ok[2]) (void)mdcu_set_u16(MDCU_SYS_MQT_BUFFERED, buf);
     if (!g_tag_ok[3]) (void)mdcu_set_u32(MDCU_SYS_MQT_DROPPED, dropped);
-    /* Sparkplug link: same layout at SYS+80 (design 04 §4) */
-    spn_status_t p;
-    memset(&p, 0, sizeof(p));
-    if (g_spb) spn_status(g_spb, &p);
-    uint16_t pflags = (g_spb ? MDCU_SYS_MQT_FLAG_ENABLED : 0) | (p.link.connected ? MDCU_SYS_MQT_FLAG_CONNECTED : 0);
+    (void)mdcu_set_u32(MDCU_SYS_MQT_ALIVE_SEC, alive_stamp());
+}
+
+static void status_pool_spb(const spn_status_t *sp)
+{
+    if (!mdcu_pool_is_open()) return;
+    find_tags();
+    const spn_status_t p = *sp;
+    uint16_t w2[2];
+    uint16_t pflags = (g_on ? MDCU_SYS_MQT_FLAG_ENABLED : 0) | (p.link.connected ? MDCU_SYS_MQT_FLAG_CONNECTED : 0);
     uint16_t pconn = p.link.connected, pbuf = (uint16_t)p.link.buffered;
     uint32_t psent = (uint32_t)p.link.sent, pdrop = (uint32_t)p.link.dropped;
     (void)mdcu_set_u16(MDCU_SYS_SPB_FLAGS, pflags);
@@ -339,26 +364,23 @@ static void status_pool(const mql_status_t *s, int64_t wall)
     if (!g_tag_ok[5]) (void)mdcu_set_u32(MDCU_SYS_SPB_SENT, psent);
     if (!g_tag_ok[6]) (void)mdcu_set_u16(MDCU_SYS_SPB_BUFFERED, pbuf);
     if (!g_tag_ok[7]) (void)mdcu_set_u32(MDCU_SYS_SPB_DROPPED, pdrop);
-    uint32_t alive = (uint32_t)(clock_ms(CLOCK_MONOTONIC) / 1000);
-    (void)mdcu_set_u32(MDCU_SYS_MQT_ALIVE_SEC, alive ? alive : 1u);
+    (void)mdcu_set_u32(MDCU_SYS_SPB_ALIVE_SEC, alive_stamp());
 }
 
-static void status_file(const mql_status_t *s, int64_t wall)
+static void status_file(const mql_status_t *s, const spn_status_t *p, int64_t wall)
 {
-    struct json_object *o = json_object_new_object(), *rules = json_object_new_array();
+    struct json_object *o = json_object_new_object();
     json_object_object_add(o, "ts", json_object_new_int64(wall));
     json_object_object_add(o, "pid", json_object_new_int((int)getpid()));
     json_object_object_add(o, "fw", json_object_new_string(MQTT_PUBLISHER_VERSION));
     json_object_object_add(o, "enabled", json_object_new_boolean(g_on));
-    json_object_object_add(o, "jsonEnabled", json_object_new_boolean(g_on && g_json));
-    json_object_object_add(o, "state", json_object_new_string(state_name(s)));
+    json_object_object_add(o, "state", json_object_new_string(g_on && g_sparkplug ? p->state : state_name(s)));
     if (g_cfg_err[0]) json_object_object_add(o, "configError", json_object_new_string(g_cfg_err));
     if (g_on) {
         char b[MQC_HOST_LEN + 8];
         snprintf(b, sizeof(b), "%s:%u", g_cfg.host, g_cfg.port);
         json_object_object_add(o, "broker", json_object_new_string(b));
         json_object_object_add(o, "clientId", json_object_new_string(g_client_id));
-        json_object_object_add(o, "baseTopic", json_object_new_string(g_base));
         json_object_object_add(o, "connected", json_object_new_boolean(s->connected));
         json_object_object_add(o, "err", json_object_new_string(mql_err_name(s->err)));
         json_object_object_add(o, "errText", json_object_new_string(s->err_text));
@@ -370,7 +392,25 @@ static void status_file(const mql_status_t *s, int64_t wall)
         json_object_object_add(o, "connects", json_object_new_int64((int64_t)s->connects));
         json_object_object_add(o, "lastOkMs", s->last_ok_ms ? json_object_new_int64(s->last_ok_ms) : NULL);
         json_object_object_add(o, "clockSet", json_object_new_boolean(wall >= CLOCK_SET_MS));
-        for (uint32_t i = 0; i < g_cfg.n_rules; i++) {
+    }
+    if (g_on && g_sparkplug) {
+        json_object_object_add(o, "groupId", json_object_new_string(p->group));
+        json_object_object_add(o, "edgeNodeId", json_object_new_string(p->node));
+        json_object_object_add(o, "bdSeq", json_object_new_int((int)p->bdseq));
+        json_object_object_add(o, "metrics", json_object_new_int((int)p->metrics));
+        json_object_object_add(o, "devices", json_object_new_int((int)p->devices));
+        json_object_object_add(o, "births", json_object_new_int((int)p->births));
+        json_object_object_add(o, "rebirths", json_object_new_int((int)p->rebirths));
+        json_object_object_add(o, "lastBirthMs", p->last_birth_ms ? json_object_new_int64(p->last_birth_ms) : NULL);
+        if (g_cfg.spb.primary_host_id[0]) {
+            json_object_object_add(o, "primaryHostId", json_object_new_string(g_cfg.spb.primary_host_id));
+            json_object_object_add(o, "hostOnline", json_object_new_boolean(p->host_online));
+        }
+    }
+    if (!g_sparkplug) {
+        struct json_object *rules = json_object_new_array();
+        if (g_on) json_object_object_add(o, "baseTopic", json_object_new_string(g_base));
+        for (uint32_t i = 0; g_on && i < g_cfg.n_rules; i++) {
             const rule_rt_t *r = &g_rules[i];
             struct json_object *x = json_object_new_object();
             json_object_object_add(x, "name", json_object_new_string(r->cfg->name));
@@ -382,38 +422,8 @@ static void status_file(const mql_status_t *s, int64_t wall)
             json_object_object_add(x, "tags", json_object_new_int((int)r->src.n_data));
             json_object_array_add(rules, x);
         }
+        json_object_object_add(o, "rules", rules);
     }
-    json_object_object_add(o, "rules", rules);
-    struct json_object *sp = json_object_new_object();
-    json_object_object_add(sp, "enabled", json_object_new_boolean(g_spb != NULL));
-    if (g_spb) {
-        spn_status_t p;
-        spn_status(g_spb, &p);
-        json_object_object_add(sp, "state", json_object_new_string(p.state));
-        json_object_object_add(sp, "clientId", json_object_new_string(p.client_id));
-        json_object_object_add(sp, "groupId", json_object_new_string(p.group));
-        json_object_object_add(sp, "edgeNodeId", json_object_new_string(p.node));
-        json_object_object_add(sp, "connected", json_object_new_boolean(p.link.connected));
-        json_object_object_add(sp, "err", json_object_new_string(mql_err_name(p.link.err)));
-        json_object_object_add(sp, "errText", json_object_new_string(p.link.err_text));
-        json_object_object_add(sp, "bdSeq", json_object_new_int((int)p.bdseq));
-        json_object_object_add(sp, "metrics", json_object_new_int((int)p.metrics));
-        json_object_object_add(sp, "devices", json_object_new_int((int)p.devices));
-        json_object_object_add(sp, "births", json_object_new_int((int)p.births));
-        json_object_object_add(sp, "rebirths", json_object_new_int((int)p.rebirths));
-        json_object_object_add(sp, "sent", json_object_new_int64((int64_t)p.link.sent));
-        json_object_object_add(sp, "buffered", json_object_new_int64(p.link.buffered));
-        json_object_object_add(sp, "capacity", json_object_new_int(1024));
-        json_object_object_add(sp, "dropped", json_object_new_int64((int64_t)p.link.dropped));
-        json_object_object_add(sp, "connects", json_object_new_int64((int64_t)p.link.connects));
-        json_object_object_add(sp, "lastOkMs", p.link.last_ok_ms ? json_object_new_int64(p.link.last_ok_ms) : NULL);
-        json_object_object_add(sp, "lastBirthMs", p.last_birth_ms ? json_object_new_int64(p.last_birth_ms) : NULL);
-        if (g_cfg.spb.primary_host_id[0]) {
-            json_object_object_add(sp, "primaryHostId", json_object_new_string(g_cfg.spb.primary_host_id));
-            json_object_object_add(sp, "hostOnline", json_object_new_boolean(p.host_online));
-        }
-    }
-    json_object_object_add(o, "sparkplug", sp);
     char tmp[512];
     snprintf(tmp, sizeof(tmp), "%s.tmp", g_status_path);
     FILE *f = fopen(tmp, "w");
@@ -428,11 +438,15 @@ static void status_file(const mql_status_t *s, int64_t wall)
 static void write_status(void)
 {
     mql_status_t s;
+    spn_status_t p;
     memset(&s, 0, sizeof(s));
-    if (g_on && g_json) mql_status(g_json, &s);
+    memset(&p, 0, sizeof(p));
+    if (g_json) mql_status(g_json, &s);
+    if (g_spb) { spn_status(g_spb, &p); s = p.link; }
     int64_t wall = clock_ms(CLOCK_REALTIME);
-    status_pool(&s, wall);
-    status_file(&s, wall);
+    if (g_sparkplug) status_pool_spb(&p);
+    else status_pool_json(&s, wall);
+    status_file(&s, &p, wall);
 }
 
 /* ---- service ---------------------------------------------------------------- */
@@ -440,25 +454,22 @@ static void write_status(void)
 static void log_status_changes(void)
 {
     mql_status_t s;
-    if (!g_json) return;
-    mql_status(g_json, &s);
+    if (g_json) {
+        mql_status(g_json, &s);
+    } else {
+        spn_status_t p;
+        spn_status(g_spb, &p);
+        s = p.link;
+    }
     if (s.dropped > g_last.dropped)
-        fprintf(stderr, "[MQTT] queue full: %llu oldest messages dropped so far\n", (unsigned long long)s.dropped);
+        fprintf(stderr, "[%s] %llu buffered messages dropped so far\n", g_sparkplug ? "SPB" : "MQTT", (unsigned long long)s.dropped);
     g_last = s;
 }
 
-static void init(void)
+static const char OFFLINE[] = "{\"online\":false}";
+
+static bool start_json(void)
 {
-    char *id = g_client_id;
-    g_cfg_err[0] = 0;
-    if (mqc_load(g_config_path, &g_cfg, g_cfg_err, sizeof(g_cfg_err)) != 0)
-        fprintf(stderr, "[MQTT] settings not usable, staying off: %s\n", g_cfg_err);
-    if (!g_cfg.enabled) {
-        fprintf(stderr, "[MQTT] MQTT is off\n");
-        write_status();
-        return;
-    }
-    mqc_client_id(&g_cfg, id, sizeof(g_client_id));
     mqc_base_topic(&g_cfg, g_base, sizeof(g_base));
     memset(g_rules, 0, sizeof(g_rules));
     for (uint32_t i = 0; i < g_cfg.n_rules; i++) {
@@ -468,60 +479,64 @@ static void init(void)
     resolve_all();
     snprintf(g_status_topic, sizeof(g_status_topic), "%s/status", g_base);
     snprintf(g_meta_topic, sizeof(g_meta_topic), "%s/meta", g_base);
-    static const char offline[] = "{\"online\":false}";
-    mql_opts_t o = { .name = "MQTT", .client_id = id, .qos = g_cfg.qos,
-                     .will_topic = g_status_topic, .will = offline, .will_len = sizeof(offline) - 1,
+    mql_opts_t o = { .name = "MQTT", .client_id = g_client_id, .qos = g_cfg.qos,
+                     .will_topic = g_status_topic, .will = OFFLINE, .will_len = sizeof(OFFLINE) - 1,
                      .will_qos = 1, .will_retain = true };
-    if (g_cfg.json_enabled) {
-        g_json = mql_start(&g_cfg, &o);
-        if (!g_json) {
-            fprintf(stderr, "[MQTT] cannot start the link\n");
-            return;
-        }
-    } else {
-        fprintf(stderr, "[MQTT] JSON publishing is off\n");
-    }
-    if (g_cfg.spb.enabled) {
-        g_spb = spn_start(&g_cfg, MQC_SPB_BDSEQ_FILE);
-        if (!g_spb) fprintf(stderr, "[SPB] cannot start the Sparkplug link\n");
-    }
-    g_on = true;
+    g_json = mql_start(&g_cfg, &o);
+    if (!g_json) return false;
     publish_meta();
-    write_status();
     fprintf(stderr, "[MQTT] publishing to %s:%u as %s, base topic %s, %u rules\n",
-            g_cfg.host, g_cfg.port, id, g_base, g_cfg.n_rules);
+            g_cfg.host, g_cfg.port, g_client_id, g_base, g_cfg.n_rules);
+    return true;
+}
+
+static void init(void)
+{
+    const char *who = g_sparkplug ? "SPB" : "MQTT";
+    g_cfg_err[0] = 0;
+    if ((g_sparkplug ? mqc_spb_load : mqc_load)(g_config_path, &g_cfg, g_cfg_err, sizeof(g_cfg_err)) != 0)
+        fprintf(stderr, "[%s] settings not usable, staying off: %s\n", who, g_cfg_err);
+    if (!g_cfg.enabled) {
+        fprintf(stderr, "[%s] %s is off\n", who, g_sparkplug ? "Sparkplug B" : "JSON publishing");
+        write_status();
+        return;
+    }
+    mqc_client_id(&g_cfg, g_client_id, sizeof(g_client_id));
+    if (g_sparkplug) g_spb = spn_start(&g_cfg, MQC_SPB_BDSEQ_FILE);
+    g_on = g_sparkplug ? g_spb != NULL : start_json();
+    if (!g_on) fprintf(stderr, "[%s] cannot start the link\n", who);
+    write_status();
 }
 
 static void tick(void)
 {
     if (++g_ticks % STATUS_EVERY == 0) write_status();
     if (!g_on) return;
-    if (mqs_generation() != g_gen) {             /* tag table republished */
-        resolve_all();
-        publish_meta();
-    }
     int64_t wall = clock_ms(CLOCK_REALTIME), mono = clock_ms(CLOCK_MONOTONIC);
-    if (g_json) {
+    if (g_spb) {
+        spn_tick(g_spb, wall, mono);
+    } else {
+        if (mqs_generation() != g_gen) {             /* tag table republished */
+            resolve_all();
+            publish_meta();
+        }
         if (mql_take_connect(g_json)) json_connected();
         for (uint32_t i = 0; i < g_cfg.n_rules; i++)
             if (g_rules[i].cfg->enabled) sample_rule(&g_rules[i], wall, mono);
         mql_pump(g_json);
     }
-    if (g_spb) spn_tick(g_spb, wall, mono);
     log_status_changes();
 }
 
 static void deinit(void)
 {
     if (mdcu_pool_is_open()) {                    /* stopped: flags no longer valid */
-        (void)mdcu_set_u32(MDCU_SYS_MQT_ALIVE_SEC, 0);
-        (void)mdcu_set_u16(MDCU_SYS_MQT_FLAGS, 0);
-        (void)mdcu_set_u16(MDCU_SYS_SPB_FLAGS, 0);
+        (void)mdcu_set_u32(g_sparkplug ? MDCU_SYS_SPB_ALIVE_SEC : MDCU_SYS_MQT_ALIVE_SEC, 0);
+        (void)mdcu_set_u16(g_sparkplug ? MDCU_SYS_SPB_FLAGS : MDCU_SYS_MQT_FLAGS, 0);
     }
     unlink(g_status_path);
     if (!g_on) return;
-    static const char offline[] = "{\"online\":false}";
-    if (g_json) mql_stop(g_json, g_status_topic, offline, sizeof(offline) - 1, true);
+    if (g_json) mql_stop(g_json, g_status_topic, OFFLINE, sizeof(OFFLINE) - 1, true);
     g_json = NULL;
     spn_stop(g_spb);
     g_spb = NULL;
@@ -608,14 +623,18 @@ int main(int argc, char **argv)
         mosquitto_lib_cleanup();
         return r;
     }
-    for (int i = 1; i < argc; i += 2) {
-        if (i + 1 < argc && !strcmp(argv[i], "--config")) g_config_path = argv[i + 1];
-        else if (i + 1 < argc && !strcmp(argv[i], "--status")) g_status_path = argv[i + 1];
+    for (int i = 1; i < argc; i++) {
+        if (!strcmp(argv[i], "--sparkplug")) g_sparkplug = true;
+        else if (i + 1 < argc && !strcmp(argv[i], "--config")) g_config_path = argv[++i];
+        else if (i + 1 < argc && !strcmp(argv[i], "--status")) g_status_path = argv[++i];
         else {
-            fprintf(stderr, "usage: %s [--config FILE] [--status FILE] | --version | --hello HOST [PORT] [BASE]\n", argv[0]);
+            fprintf(stderr, "usage: %s [--sparkplug] [--config FILE] [--status FILE] | --version | --hello HOST [PORT] [BASE]\n",
+                    argv[0]);
             return 2;
         }
     }
-    static const driver_t drv = { "MQTT", init, tick, deinit, TICK_MS };
+    if (!g_config_path) g_config_path = g_sparkplug ? MQC_SPB_CONFIG_FILE : MQC_CONFIG_FILE;
+    if (!g_status_path) g_status_path = g_sparkplug ? SPB_STATUS_FILE : MQTT_STATUS_FILE;
+    const driver_t drv = { g_sparkplug ? "SPB" : "MQTT", init, tick, deinit, TICK_MS };
     return driver_main(&drv);
 }

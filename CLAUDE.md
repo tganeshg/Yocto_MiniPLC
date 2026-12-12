@@ -144,7 +144,9 @@ python3 meta-miniplc/tests/dlms/run_tags_test.py                 # meter -> tags
 python3 meta-miniplc/tests/dlms/dlms_sim.py --live              # demo meter with moving values (needs gurux-dlms)
 python3 meta-miniplc/tests/settings/run_timezone_test.py        # time zone REST API on the Pi
 PI_IP=10.42.0.252 meta-miniplc/tests/pool/run_pool_test.sh        # register pool + tag table, on the PC and the Pi
-meta-miniplc/tests/mqtt/run_host_test.sh                         # MQTT on the PC: parser, rules, publisher, TLS, outages (bitbake mosquitto-native once)
+meta-miniplc/tests/mqtt/run_host_test.sh                         # MQTT on the PC: JSON + Sparkplug B, TLS, outages, REST with two brokers (bitbake mosquitto-native once; bwrap)
+meta-miniplc/tests/mqtt/host/stack.sh DIR                        # plc-firmware + both MQTT services on the PC, REST on :5080 (web: VITE_API_TARGET=http://127.0.0.1:5080)
+meta-miniplc/tests/hmi/build_shot.sh DIR                         # draw HMI tabs into pictures on the PC
 python3 meta-miniplc/tests/mqtt/run_mqtt_api_test.py             # MQTT REST + TLS on the Pi, test broker on the PC
 python3 meta-miniplc/tests/mqtt/run_mqtt_test.py                 # MQTT end to end on the Pi: PLC + Modbus sim -> broker, with faults
 python3 meta-miniplc/tests/tags/run_tags_api_test.py             # tag registry and REST on the Pi
@@ -171,7 +173,7 @@ recipes, tied together by `packagegroup-miniplc.bb`:
 | `miniplc-hmi` | LVGL 9.4.0 touchscreen app (`/usr/bin/miniplc-hmi`) | `recipes-miniplc/miniplc-hmi/files/` |
 | `dlms-poller` | Standalone DLMS/COSEM meter poller (`/usr/bin/dlms-poller`) — the **only** binary that links Gurux (GPL-2.0) | `recipes-miniplc/dlms-poller/files/` + shared parser in `recipes-miniplc/dlms-common/` |
 | `modbus-poller` | Standalone Modbus TCP/RTU master (`/usr/bin/modbus-poller`), the only binary that links libmodbus | `recipes-miniplc/modbus-poller/files/` + shared parser in `recipes-miniplc/modbus-common/` |
-| `mqtt-publisher` | Publishes tags and registers to an MQTT broker as JSON (`/usr/bin/mqtt-publisher`), the only binary that links libmosquitto | `recipes-miniplc/mqtt-publisher/files/` + shared parser and rules in `recipes-miniplc/mqtt-common/` |
+| `mqtt-publisher` | Publishes tags and registers to MQTT, as two services with a broker each: JSON (`mqtt-publisher`) and Sparkplug B (`mqtt-publisher --sparkplug`); the only binary that links libmosquitto | `recipes-miniplc/mqtt-publisher/files/` + shared parser and rules in `recipes-miniplc/mqtt-common/` |
 | `mini-plc-web` | React/Vite SPA served by nginx at `/` | `recipes-miniplc/web/` (source) → packaged as pre-built `web-dist.tar.gz` |
 
 ### Data flow
@@ -202,6 +204,8 @@ modbus-poller (own process) polls Modbus devices -> tags + MDCU_SYS_MBM_* status
 
 mqtt-publisher (own process) tags + registers -> broker (JSON, 4 rule methods, 1024 buffered)
   └─ status -> MDCU_SYS_MQT_* + mqtt.* tags + /run/mqtt-publisher.json; read only on HMI IoT tab
+mqtt-publisher --sparkplug (own process, init script sparkplug-publisher) tags -> its own broker (design 04)
+  └─ status -> MDCU_SYS_SPB_* + mqtt.spb_* tags + /run/sparkplug-publisher.json
 
 dlms-poller (own process, GPL-2.0 because it links Gurux)
   └─ polls the meter → writes values + MDCU_SYS_DLM_* status + meter id to the pool
@@ -257,9 +261,9 @@ devices, never the other way around). Priority order: Modbus TCP first
 ### Config persistence
 
 Protocol and device config lives in `/etc/plc/` (`modbus_master.json`,
-`dlms_master.json` mode 0600, `mqtt.json` mode 0600 + TLS files in `mqtt/`, `ntp.json`, `tags.json`; PLC: `plc/` with draft, applied program, versions, state). `plc-firmware` validates and writes
+`dlms_master.json` mode 0600, `mqtt.json` mode 0600 + TLS files in `mqtt/`, `sparkplug.json` mode 0600 + TLS files in `sparkplug/`, `ntp.json`, `tags.json`; PLC: `plc/` with draft, applied program, versions, state). `plc-firmware` validates and writes
 it via REST, then restarts the consumer: `modbus-poller` for Modbus, `dlms-poller` for
-DLMS, `mqtt-publisher` for MQTT, chronyd for NTP (`/etc/chrony.conf` is generated from `ntp.json`). The
+DLMS, `mqtt-publisher` for MQTT JSON, `sparkplug-publisher` for Sparkplug B (never both), chronyd for NTP (`/etc/chrony.conf` is generated from `ntp.json`). The
 time zone is `/etc/localtime` + `/etc/timezone`. The HMI theme is still in
 `/tmp/theme.txt` (volatile).
 

@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Status | **APPROVED 2026-12-11**, all recommendations in §12 accepted; JSON and Sparkplug B run at the same time, each on its own connection (user). A real Ignition SCADA (MQTT Engine) is available on the LAN for step 9 |
+| Status | **APPROVED 2026-12-11**, all recommendations in §12 accepted; JSON and Sparkplug B run at the same time, each on its own connection (user). **Changed 2026-12-12 (user): each has its own broker and is a service of its own**, §4, §5, §9, decision 2. A real Ignition SCADA (MQTT Engine) is available on the LAN for step 9 |
 | Builds on | Design 03 (MQTT publisher, done), design 01 (tags), 02 (timing gate); `feature/plc` at `552b609` |
 | Source | `requirement.docx` §5.2 and §6.2: the tag pool is an on-device Unified Namespace; "adding Sparkplug B north-bound plugs straight into customers' existing UNS" |
 | Spec | Eclipse Sparkplug 3.0.0 (topics, birth / death, sequence numbers, rebirth, primary host STATE) |
@@ -17,8 +17,8 @@ typing topics or JSON paths.
 
 Done means:
 
-1. On the MQTT page the user switches **Sparkplug B** on, next to JSON or instead of it,
-   sets the group id (and optionally the primary host), saves, and the device appears in
+1. On IoT > MQTT > Sparkplug B the user enters its broker, switches it on, next to JSON or
+   instead of it, sets the group id (and optionally the primary host), saves, and the device appears in
    the host application as an edge node with its devices and metrics. JSON publishing
    goes on unchanged if it is on.
 2. Births (NBIRTH, DBIRTH) carry every published tag: name, datatype, unit, quality,
@@ -37,7 +37,7 @@ Done means:
 | # | Requirement | Source |
 |---|---|---|
 | S1 | Sparkplug B 3.0 payloads (protobuf) and topic namespace `spBv1.0/<group>/<type>/<node>[/<device>]` | requirement.docx §6.2 |
-| S2 | JSON and Sparkplug B at the same time; same broker settings and TLS; one publisher process | user 2026-12-11; design 03 R2 ("second encoder, not a new publisher") |
+| S2 | JSON and Sparkplug B at the same time; **each with its own broker, login and certificates** (the same broker in both is allowed); one program, two services | user 2026-12-12 (was: one shared broker) |
 | S2a | Each payload on its own connection, with its own last will, buffer and status | MQTT: one last will per connection (§3) |
 | S3 | Every metric with datatype, unit and quality; a bad or stale tag never looks good | design 01 |
 | S4 | NBIRTH / NDEATH with `bdSeq`, `seq` 0..255, rebirth on request | Sparkplug spec |
@@ -63,53 +63,58 @@ Done means:
 ## 4. Parts
 
 ```
- web IoT > MQTT (JSON on/off, Sparkplug B on/off) ──REST──► plc-firmware ──► /etc/plc/mqtt.json
-                                                                               │ restart
- tag table + pool ─────────────────────────────►  mqtt-publisher (one process) ▼
-                                                   ├─ JSON: rules + encoder (design 03)
-                                                   │     └─ link #1  client <id>      will {"online":false}
-                                                   │        ring buffer 1024
-                                                   └─ Sparkplug: spb_encode.c + spb_node.c (new)
-                                                         bdSeq, seq, births, by exception,
-                                                         rebirth, primary host STATE
-                                                         └─ link #2  client <id>-spb  will NDEATH
-                                                            ring buffer 1024
-                                                                   ▼          ▼
-                                                   broker ◄──► SCADA / Node-RED (JSON)
-                                                          ◄──► Sparkplug host application
+ web IoT > MQTT > JSON ────────REST──► plc-firmware ──► /etc/plc/mqtt.json ──► restart
+ web IoT > MQTT > Sparkplug B ─REST──►      "       ──► /etc/plc/sparkplug.json ──► restart
+                                                          (each only its own service)
+ tag table + pool ──┬──► mqtt-publisher               JSON: rules + encoder (design 03)
+                    │       └─ client <id>            will {"online":false}, ring buffer 1024
+                    │             ▼
+                    │          broker A ◄──► SCADA / Node-RED (JSON)
+                    │
+                    └──► mqtt-publisher --sparkplug   spb_encode.c + spb_node.c: bdSeq, seq, births,
+                            └─ client <id>-spb        by exception, rebirth, primary host STATE;
+                                  ▼                   will NDEATH, ring buffer 1024
+                               broker B ◄──► Sparkplug host application
 ```
+
+Two services because a save must not disturb the other side: settings are read at start
+and a save restarts the service, so one process would drop both connections and lose the
+other's waiting messages. It also keeps a crash on one side away from the other.
 
 | Part | New or changed | What it does |
 |---|---|---|
 | `spb_encode.{c,h}` | new, in `mqtt-publisher` | Protobuf writer for the Sparkplug `Payload` message (varints, length-delimited fields), and a reader just big enough for NCMD (`Node Control/Rebirth`). About 400 lines, no library (§12 decision 1) |
-| `spb_node.{c,h}` | new | Topic names, `bdSeq` (kept in `/etc/plc/mqtt/bdseq`), `seq`, alias table, births, change detection, rebirth, primary host |
-| `mqtt_link.c` | changed | **One object per connection** (`mql_t`) instead of static state: two links in one process, each with its own network thread, buffer, backoff and status. Will can be binary (NDEATH); subscribe (NCMD, STATE) with incoming messages handed to the publisher |
+| `spb_node.{c,h}` | new | Topic names, `bdSeq` (kept in `/etc/plc/sparkplug_bdseq`), `seq`, alias table, births, change detection, rebirth, primary host |
+| `mqtt_link.c` | changed | **One object per connection** (`mql_t`) instead of static state: each with its own network thread, buffer, backoff, certificates and status. Will can be binary (NDEATH); subscribe (NCMD, STATE) with incoming messages handed to the publisher |
 | `mqtt_queue.c` | changed | One queue per link; entries may leave `seq` to send time (§7.4) |
-| `mqtt_publisher_main.c` | changed | Starts the JSON link, the Sparkplug link or both; status per link to the pool, tags and the status file |
-| `mqtt-common/mqtt_config` | changed | `json.enabled`, `sparkplug` block (§5) |
-| `libmdcu-pool` `mdcu_regmap.h` | changed | `MDCU_SYS_SPB_*` at SYS+80..95, same layout as `MDCU_SYS_MQT_*` (unused registers, no `MDCU_VERSION` bump) |
+| `mqtt_publisher_main.c` | changed | JSON, or with `--sparkplug` the edge node; own settings, status file (`/run/mqtt-publisher.json`, `/run/sparkplug-publisher.json`) and liveness stamp; init scripts `mqtt-publisher` and `sparkplug-publisher` |
+| `mqtt-common/mqtt_config` | changed | Two documents, one set of broker fields and checks (§5) |
+| `libmdcu-pool` `mdcu_regmap.h` | changed | `MDCU_SYS_SPB_*` at SYS+80..97, same layout as `MDCU_SYS_MQT_*`, with its own liveness stamp (unused registers, no `MDCU_VERSION` bump) |
 | tag registry | changed | `mqtt.spb_connected`, `mqtt.spb_sent`, `mqtt.spb_buffered`, `mqtt.spb_dropped` next to the JSON ones |
-| `plc-firmware` REST | changed | New fields; status has a `sparkplug` part (state, reason, counters, `bdSeq`, births, rebirth requests, primary host) |
-| web MQTT page | changed | Two switches (JSON, Sparkplug B); Sparkplug section; metric preview; status per payload |
+| `plc-firmware` REST | changed | `/api/config/sparkplug` and `.../status` next to `/api/config/mqtt` (state, reason, counters, `bdSeq`, births, rebirth requests, primary host) |
+| web | changed | IoT Protocols > MQTT > JSON and Sparkplug B, two pages with the same broker card; metric preview; status per page |
 | HMI IoT tab, Overview | changed | Both states (§9) |
 
-## 5. Settings (added to `/etc/plc/mqtt.json`)
+## 5. Settings
+
+JSON keeps `/etc/plc/mqtt.json` (design 03) unchanged. Sparkplug B has
+`/etc/plc/sparkplug.json` (0600), missing = off, and its certificates in
+`/etc/plc/sparkplug/`:
 
 | Field | Default | Check |
 |---|---|---|
-| `enabled` | as today | MQTT as a whole on or off (unchanged meaning) |
-| `json.enabled` | `true` | JSON publishing (the rules of design 03); a file without it means `true`, so today's settings keep working |
-| `sparkplug.enabled` | `false` | Sparkplug B publishing; at least one of the two must be on when `enabled` |
-| `sparkplug.clientId` | `<clientId>-spb`, e.g. `flexidon-801acf-spb` | 1..64, different from `clientId` (a broker drops a client whose id connects twice) |
-| `sparkplug.groupId` | `"flexidon"` | 1..64, no `/ + #` |
-| `sparkplug.edgeNodeId` | `clientId`, e.g. `flexidon-801acf` | 1..64, no `/ + #`, unique in the group |
-| `sparkplug.primaryHostId` | `""` (none) | if set: births only while that host is online (§7.5) |
-| `sparkplug.groups` | every tag group except `mqtt` | which tag groups are published (§6) |
-| `sparkplug.minIntervalMs` | 1000 | 100..60000: at most one DATA per node / device in that time |
-| `sparkplug.deadbands` | none | optional absolute deadband per tag, e.g. `{"sys.cpu_temp": 0.5}` |
+| `enabled` | `false` | Sparkplug B on or off; needs a `host` |
+| `host`, `port`, `username`, `password`, `keepAliveSec`, `tls` | as in design 03 | the same checks, own values |
+| `clientId` | `flexidon-801acf-spb` | 1..64; refused if JSON is on with the same id on the same broker (it would keep dropping one of them) |
+| `groupId` | `"flexidon"` | 1..64, no `/ + #` |
+| `edgeNodeId` | `flexidon-801acf` | 1..64, no `/ + #`, unique in the group |
+| `primaryHostId` | `""` (none) | if set: births only while that host is online (§7.5) |
+| `groups` | every tag group except `mqtt` | which tag groups are published (§6) |
+| `minIntervalMs` | 1000 | 100..60000: at most one DATA per node / device in that time |
+| `deadbands` | none | optional absolute deadband per tag, e.g. `{"sys.cpu_temp": 0.5}` |
 
-Both connections use the same broker, login, keep-alive, TLS files and QoS. The JSON
-rules apply to JSON only; Sparkplug publishes by exception (§7.3).
+No QoS and no base topic: Sparkplug fixes both. The JSON rules apply to JSON only;
+Sparkplug publishes by exception (§7.3).
 
 ## 6. Mapping
 
@@ -197,17 +202,15 @@ dropped every 10 s. Pass: start at most 1 ms late, 0 missed.
 
 ## 9. Screens
 
-- **Web IoT > MQTT**: broker fields as today, then two switches, **JSON** and
-  **Sparkplug B**, either or both. JSON on: the rules table as today. Sparkplug on: group id, edge node id, primary host (optional), tag groups (node / device list
-  with the metric count), minimum interval, deadbands; a preview of the topic tree
-  (`spBv1.0/plant1/NBIRTH/flexidon-801acf`, `.../DBIRTH/.../meter1`). Status: one card
-  per payload: state and reason, sent, buffered, dropped; for Sparkplug also `bdSeq`,
-  births sent, rebirth requests, primary host state.
-- **Web Overview** tile: "MQTT · JSON connected · Sparkplug connected"; the colour is the
-  worse of the two.
-- **HMI IoT tab**: MQTT tile with both states (e.g. "JSON ✓ SpB ✓", or the reason of the
-  one that fails); MESSAGES and BUFFER as sums with the split in the subtitle; RULES
-  shows "6 rules · 31 metrics" when both are on. Overview row: the worse of the two.
+- **Web IoT Protocols > MQTT** is a group with two pages, each with its own Enabled switch,
+  Save and status card. **JSON**: broker and rules as in design 03. **Sparkplug B**: its
+  broker first, then group id, edge node id, primary host, minimum interval, tag groups,
+  deadbands, and a preview of what the host will see. Status: state and reason, sent,
+  buffered, dropped, `bdSeq`, births, rebirth requests, primary host state.
+- **Web Overview**: a tile for each one that is switched on.
+- **HMI IoT tab**: top row JSON, bottom row Sparkplug B: state (with rules or metrics),
+  broker (with the topic), messages sent (with waiting / dropped or the time of the last).
+  Overview row MQTT: the worse of the two, naming the one that fails.
 
 ## 10. Steps
 
@@ -243,7 +246,7 @@ dropped every 10 s. Pass: start at most 1 ms late, 0 missed.
 | # | Question | Recommended | Alternatives |
 |---|---|---|---|
 | 1 | Protobuf | **Own small writer and NCMD reader** (`spb_encode.c`, about 400 lines): no download, no new library, Sparkplug uses only a small part of protobuf | `nanopb` or `protobuf-c` from meta-oe (source download needed, plus generated code from the Tahu `.proto`, EPL-2.0) |
-| 2 | JSON and Sparkplug together? | **Both at the same time, each on its own connection** (client ids `<id>` and `<id>-spb`, same broker settings), each switched on or off on its own. **Decided by the user 2026-12-11** | One payload at a time (simpler, one connection); a separate broker for Sparkplug (later, if asked) |
+| 2 | JSON and Sparkplug together? | **Both at the same time, each on its own connection** (client ids `<id>` and `<id>-spb`), each switched on or off on its own (user 2026-12-11). **Own broker, login and certificates for each, saved separately, two pages (user 2026-12-12)** | One payload at a time (simpler, one connection); one shared broker (built first in steps 1 to 7, then changed) |
 | 3 | Mapping | **Edge node = the FlexiDon (`sys`, `io`, `plc` as node metrics); one device per field device (`meter1`, `modbus1`, ...)** | Everything as node metrics (no devices); or one device per tag group including `io` and `plc` |
 | 4 | What is published | **Report by exception, every published tag, min interval 1 s, optional deadband per tag** | Keep the four rule methods in Sparkplug mode too (not usual for Sparkplug hosts) |
 | 5 | Commands | **Obey `Node Control/Rebirth` only**; log and ignore everything else (no writes, design 03 R3) | Also `Node Control/Reboot` / `Next Server` (not now) |
@@ -338,3 +341,25 @@ checks, the real publisher against the test broker and test pool, read with
   reconnect (a clean disconnect does not fire the will), then wait for online.
 - Host suite ALL PASS twice: settings 161, rules 89, queue 22, encoder 23 + 28,
   publisher 65, TLS 14, outage 36, two links 21, Sparkplug 66.
+
+### Step 8: own broker for each, screens, 2026-12-12 (PC checks done, Pi open)
+
+The first version of the page had one broker for both. The user asked for a broker of its
+own for Sparkplug B and for two entries in the menu, so steps 1 to 7 were reworked:
+
+- The program runs as two services (§4). `json.enabled` and the `sparkplug` block in
+  `mqtt.json` are gone (never released; a file that has them still loads as JSON
+  settings). `mqtt_config` has one set of broker checks for both documents.
+- `bdSeq` moved to `/etc/plc/sparkplug_bdseq`.
+- New `tests/mqtt/host/stack.sh`: the real plc-firmware, init scripts and both services
+  on the PC with their real paths, in a sandbox, no root; also good for trying the web
+  pages without a Pi. `stack_test.py` (39 checks) drives it over REST with two brokers,
+  one with TLS and a login: separate files and certificates, a save restarts only its
+  own service, the other keeps its process, connection and waiting messages (JSON
+  broker down, Sparkplug saved, broker back: no message missing), same client id on one
+  broker refused.
+- `spb_test.py` now 72 checks (two brokers at the same time), settings 171.
+- New `tests/hmi/`: draws tabs of the real HMI into pictures on the PC.
+- Checked in the browser against that stack: each page, one failing, both online, the
+  clash message, phone width. HMI IoT and Overview checked as pictures: both connected,
+  JSON refused with Sparkplug online.

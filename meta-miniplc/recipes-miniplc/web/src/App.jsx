@@ -1,10 +1,11 @@
 import { lazy, Suspense } from "react";
-import { Routes, Route } from "react-router-dom";
+import { Navigate, Routes, Route } from "react-router-dom";
 import AppShell from "./layout/AppShell.jsx";
 import Overview from "./pages/Overview.jsx";
 import Modbus from "./pages/Modbus.jsx";
 import Dlms from "./pages/Dlms.jsx";
-import Mqtt from "./pages/Mqtt.jsx";
+import MqttJson from "./pages/MqttJson.jsx";
+import MqttSparkplug from "./pages/MqttSparkplug.jsx";
 import Status from "./pages/Status.jsx";
 import Tags from "./pages/Tags.jsx";
 import Settings from "./pages/Settings.jsx";
@@ -20,7 +21,8 @@ const PAGES = {
   "/": <Overview />,
   "/protocols/modbus": <Modbus />,
   "/protocols/dlms": <Dlms />,
-  "/iot/mqtt": <Mqtt />,
+  "/iot/mqtt/json": <MqttJson />,
+  "/iot/mqtt/sparkplug": <MqttSparkplug />,
   "/status": <Status />,
   "/tags": <Tags />,
   "/plc": <Suspense fallback={<div className="text-secondary small">Loading…</div>}><Plc /></Suspense>,
@@ -41,11 +43,13 @@ export default function App() {
           key={item.to}
           path={item.to}
           element={page(
-            item.label,
+            item.title || item.label,
             PAGES[item.to] || <Placeholder name={item.label} />
           )}
         />
       ))}
+      {/* the page before JSON and Sparkplug B were split */}
+      <Route path="/iot/mqtt" element={<Navigate to="/iot/mqtt/json" replace />} />
       <Route path="*" element={page("Not found", <Placeholder name="Page not found" />)} />
     </Routes>
   );

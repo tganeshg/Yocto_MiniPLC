@@ -137,8 +137,9 @@ static tile_t pr_status, pr_target, pr_success, pr_errors, pr_regs, pr_settings;
 /* DLMS tiles */
 static tile_t dl_status, dl_meter, dl_obis, dl_lastread, dl_errors, dl_settings;
 
-/* IoT tiles (MQTT, read only; settings in the browser) */
-static tile_t iot_mqtt, iot_broker, iot_msgs, iot_lastup, iot_buffer, iot_rules;
+/* IoT tiles (MQTT, read only; settings in the browser): one row per service,
+ * [0] JSON, [1] Sparkplug B */
+static tile_t iot_state[2], iot_broker[2], iot_msgs[2];
 
 /* Settings tiles */
 static tile_t st_network, st_time, st_display, st_logging, st_update, st_reboot;
@@ -996,13 +997,13 @@ static void iot_create(lv_obj_t *parent)
     lv_obj_set_style_pad_all(parent, 0, 0);
     lv_obj_set_style_bg_color(parent, COL_BG_SCREEN, 0);
 
-    /* Filled by iot_update() from the pool and the settings file. */
-    iot_mqtt   = create_tile(parent, 0, 0, "MQTT",      "Disabled",     "set up on web UI");
-    iot_broker = create_tile(parent, 1, 0, "BROKER",    "--",           "");
-    iot_msgs   = create_tile(parent, 2, 0, "MESSAGES",  "0",            "sent");
-    iot_lastup = create_tile(parent, 0, 1, "LAST UP",   "--",           "last sent");
-    iot_buffer = create_tile(parent, 1, 1, "BUFFER",    "0 / 1024",     "waiting");
-    iot_rules  = create_tile(parent, 2, 1, "RULES",     "0",            "active");
+    /* Filled by iot_update() from the pool and the settings files. */
+    iot_state[0]  = create_tile(parent, 0, 0, "JSON",            "Disabled", "set up on web UI");
+    iot_broker[0] = create_tile(parent, 1, 0, "JSON BROKER",     "--",       "");
+    iot_msgs[0]   = create_tile(parent, 2, 0, "JSON SENT",       "--",       "");
+    iot_state[1]  = create_tile(parent, 0, 1, "SPARKPLUG B",     "Disabled", "set up on web UI");
+    iot_broker[1] = create_tile(parent, 1, 1, "SPARKPLUG BROKER", "--",      "");
+    iot_msgs[1]   = create_tile(parent, 2, 1, "SPARKPLUG SENT",  "--",       "");
     iot_update();
 }
 
@@ -1019,45 +1020,51 @@ static const char *ago(uint32_t epoch, char *buf, size_t n)
     return buf;
 }
 
+/* State of one MQTT service: 0 ok, 1 connecting, 2 error / not running; text into st. */
+static int link_state(const mqtt_view_t *v, char *st, size_t n)
+{
+    if (!v->running)  { snprintf(st, n, "Not running"); return 2; }
+    if (v->connected) { snprintf(st, n, "Connected");   return 0; }
+    snprintf(st, n, "%s", mqv_err_text(v->err));
+    return v->err ? 2 : 1;
+}
+
+static lv_color_t led_of(int s)
+{
+    return s == 0 ? COL_LED_GREEN : s == 1 ? COL_LED_YELLOW : COL_LED_RED;
+}
+
 static void iot_update(void)
 {
-    mqtt_view_t v;
-    char a[48], b[96];
-    mqv_get(&v);
+    for (int k = 0; k < 2; k++) {
+        mqtt_view_t v;
+        char a[64], b[128], t[32];
+        mqv_get(k == 0 ? MQV_JSON : MQV_SPARKPLUG, &v);
+        if (!v.enabled) {
+            show_tile(&iot_state[k], "Disabled", v.configured ? "switched off" : "set up on web UI", COL_LED_OFF);
+            show_tile(&iot_broker[k], "--", "", COL_LED_OFF);
+            show_tile(&iot_msgs[k], "--", "", COL_LED_OFF);
+            continue;
+        }
+        int s = link_state(&v, a, sizeof(a));
+        if (!v.running) snprintf(b, sizeof(b), "publisher stopped");
+        else if (v.clock_unset) snprintf(b, sizeof(b), "clock not set");
+        else if (k == 0) snprintf(b, sizeof(b), "%u rule%s", v.items, v.items == 1 ? "" : "s");
+        else snprintf(b, sizeof(b), "%u metrics, %u device%s", v.items, v.devices, v.devices == 1 ? "" : "s");
+        show_tile(&iot_state[k], a, b, led_of(s));
+        show_tile(&iot_broker[k], v.broker, v.topic, s == 0 ? COL_LED_GREEN : COL_LED_OFF);
 
-    if (!v.enabled)
-        show_tile(&iot_mqtt, "Disabled", v.configured ? "switched off" : "set up on web UI", COL_LED_OFF);
-    else if (!v.running)
-        show_tile(&iot_mqtt, "Stopped", "publisher not running", COL_LED_RED);
-    else if (v.connected)
-        show_tile(&iot_mqtt, "Connected", v.clock_unset ? "clock not set" : "broker link", COL_LED_GREEN);
-    else
-        show_tile(&iot_mqtt, v.err ? "Error" : "Connecting", mqv_err_text(v.err), v.err ? COL_LED_RED : COL_LED_YELLOW);
-
-    show_tile(&iot_broker, v.enabled ? v.broker : "--", v.enabled ? v.base_topic : "", v.enabled && v.connected ? COL_LED_GREEN : COL_LED_OFF);
-
-    bool live = v.enabled && v.running;
-    snprintf(a, sizeof(a), "%lu", (unsigned long)(live ? v.sent : 0));
-    show_tile(&iot_msgs, a, "sent, acknowledged", COL_LED_OFF);
-
-    if (live && v.last_ok_sec) {
-        time_t t = (time_t)v.last_ok_sec;
-        struct tm *tmv = localtime(&t);
-        snprintf(b, sizeof(b), "at %02d:%02d:%02d", tmv ? tmv->tm_hour : 0, tmv ? tmv->tm_min : 0, tmv ? tmv->tm_sec : 0);
-        show_tile(&iot_lastup, ago(v.last_ok_sec, a, sizeof(a)), b, COL_LED_OFF);
-    } else {
-        show_tile(&iot_lastup, "--", "last sent", COL_LED_OFF);
+        if (!v.running) {
+            show_tile(&iot_msgs[k], "--", "", COL_LED_OFF);
+            continue;
+        }
+        snprintf(a, sizeof(a), "%lu", (unsigned long)v.sent);
+        if (v.dropped) snprintf(b, sizeof(b), "%u waiting, %lu dropped", v.buffered, (unsigned long)v.dropped);
+        else if (v.buffered) snprintf(b, sizeof(b), "%u waiting", v.buffered);
+        else if (!v.last_ok_sec) snprintf(b, sizeof(b), "nothing sent yet");
+        else snprintf(b, sizeof(b), "last %s", ago(v.last_ok_sec, t, sizeof(t)));
+        show_tile(&iot_msgs[k], a, b, v.dropped ? COL_LED_RED : v.buffered > 100 ? COL_LED_YELLOW : COL_LED_OFF);
     }
-
-    snprintf(a, sizeof(a), "%u / 1024", live ? v.buffered : 0);
-    if (live && v.dropped) snprintf(b, sizeof(b), "%lu dropped", (unsigned long)v.dropped);
-    else snprintf(b, sizeof(b), "waiting for the broker");
-    show_tile(&iot_buffer, a, b, !live ? COL_LED_OFF : v.dropped ? COL_LED_RED : v.buffered > 100 ? COL_LED_YELLOW : COL_LED_OFF);
-
-    snprintf(a, sizeof(a), "%u active", live ? v.rules : 0);
-    char c[32];
-    snprintf(b, sizeof(b), "last fired %s", ago(live ? v.last_fire_sec : 0, c, sizeof(c)));
-    show_tile(&iot_rules, a, live ? b : "edit on web UI", COL_LED_OFF);
 }
 
 static void settings_create(lv_obj_t *parent)
@@ -1222,19 +1229,25 @@ static void overview_proto_update(void)
     else                      { snprintf(row[n].st, sizeof(row[n].st), "Stopped"); row[n].led = COL_LED_OFF; }
     n++;
 
-    mqtt_view_t mv;
-    mqv_get(&mv);
-    if (mv.enabled) {
-        snprintf(row[n].name, sizeof(row[n].name), "MQTT");
-        if (!mv.running)       { snprintf(row[n].st, sizeof(row[n].st), "Not running"); row[n].led = COL_LED_RED; }
-        else if (mv.connected) {
-            if (mv.buffered) snprintf(row[n].st, sizeof(row[n].st), "Connected %u", mv.buffered);
-            else snprintf(row[n].st, sizeof(row[n].st), "Connected");
-            row[n].led = COL_LED_GREEN;
+    /* JSON and Sparkplug B, one row: the worse of those switched on (design 04 §9) */
+    {
+        mqtt_view_t mv[2];
+        char st[2][48];
+        int s[2];
+        for (int k = 0; k < 2; k++) {
+            mqv_get(k == 0 ? MQV_JSON : MQV_SPARKPLUG, &mv[k]);
+            s[k] = mv[k].enabled ? link_state(&mv[k], st[k], sizeof(st[k])) : -1;
         }
-        else if (mv.err)       { snprintf(row[n].st, sizeof(row[n].st), "%s", mqv_err_text(mv.err)); row[n].led = COL_LED_RED; }
-        else                   { snprintf(row[n].st, sizeof(row[n].st), "Connecting"); row[n].led = COL_LED_YELLOW; }
-        n++;
+        int w = s[0] >= s[1] ? 0 : 1;
+        if (s[w] >= 0) {
+            snprintf(row[n].name, sizeof(row[n].name), "MQTT");
+            if (s[0] >= 0 && s[1] >= 0 && s[w] > 0)      /* both on: say which one */
+                snprintf(row[n].st, sizeof(row[n].st), "%s %.24s", w == 0 ? "JSON" : "SpB", st[w]);
+            else
+                snprintf(row[n].st, sizeof(row[n].st), "%.31s", st[w]);
+            row[n].led = led_of(s[w]);
+            n++;
+        }
     }
 
     /* Placeholder (no status feed yet). */

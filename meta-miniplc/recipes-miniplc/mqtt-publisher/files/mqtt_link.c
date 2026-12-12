@@ -152,15 +152,20 @@ static bool dir_ok(const char *p) { struct stat st; return stat(p, &st) == 0 && 
 
 static void tls_setup(mql_t *l, const mqc_config_t *c)
 {
-    bool ca = file_ok(MQC_TLS_CA), cert = file_ok(MQC_TLS_CERT), key = file_ok(MQC_TLS_KEY);
+    char pca[256], pcert[256], pkey[256], pdir[256];
+    mqc_tls_path(c, MQC_TLS_CA, pca, sizeof(pca));
+    mqc_tls_path(c, MQC_TLS_CERT, pcert, sizeof(pcert));
+    mqc_tls_path(c, MQC_TLS_KEY, pkey, sizeof(pkey));
+    mqc_tls_path(c, "", pdir, sizeof(pdir));
+    bool ca = file_ok(pca), cert = file_ok(pcert), key = file_ok(pkey);
     if (cert != key) {
         set_err(l, MQL_E_TLS, cert ? "client certificate without its key" : "client key without its certificate");
         l->tls_bad = true;
         return;
     }
     /* No CA of our own: the system store (also when not verifying, it must load). */
-    const char *capath = ca ? NULL : dir_ok(MQC_TLS_SYSTEM_CAS) ? MQC_TLS_SYSTEM_CAS : MQC_TLS_DIR;
-    int rc = mosquitto_tls_set(l->m, ca ? MQC_TLS_CA : NULL, capath, cert ? MQC_TLS_CERT : NULL, key ? MQC_TLS_KEY : NULL, NULL);
+    const char *capath = ca ? NULL : dir_ok(MQC_TLS_SYSTEM_CAS) ? MQC_TLS_SYSTEM_CAS : pdir;
+    int rc = mosquitto_tls_set(l->m, ca ? pca : NULL, capath, cert ? pcert : NULL, key ? pkey : NULL, NULL);
     if (rc == MOSQ_ERR_SUCCESS) rc = mosquitto_tls_opts_set(l->m, c->tls_verify ? 1 : 0, NULL, NULL);
     if (rc == MOSQ_ERR_SUCCESS) rc = mosquitto_tls_insecure_set(l->m, !c->tls_verify);
     if (rc != MOSQ_ERR_SUCCESS) {

@@ -29,7 +29,7 @@ R="$LAYER/recipes-miniplc"
 MQ="$LAYER/../build/tmp/sysroots-components/x86_64/mosquitto-native/usr"
 [ -f "$MQ/include/mosquitto.h" ] || { echo "run 'bitbake mosquitto-native' first"; exit 1; }
 POOL=(-DMDCU_SHM_NAME='"/mdcu_mqtttest"' -I"$R/libmdcu-pool/files" "$R/libmdcu-pool/files/mdcu_pool.c" "$R/libmdcu-pool/files/mdcu_tag.c")
-gcc "${F[@]}" -DMQC_TLS_DIR="\"$OUT/tls\"" -DMQC_SPB_BDSEQ_FILE="\"$OUT/bdseq\"" -I"$CACHE/include" -I"$R/mqtt-publisher/files" -I"$R/driver-common" -I"$MQ/include" -o mqtt-publisher \
+gcc "${F[@]}" -DMQC_TLS_DIR="\"$OUT/tls\"" -DMQC_SPB_TLS_DIR="\"$OUT/spb-tls\"" -DMQC_SPB_BDSEQ_FILE="\"$OUT/bdseq\"" -I"$CACHE/include" -I"$R/mqtt-publisher/files" -I"$R/driver-common" -I"$MQ/include" -o mqtt-publisher \
     "$R"/mqtt-publisher/files/{mqtt_publisher_main,mqtt_link,mqtt_queue,mqtt_source,spb_node,spb_encode}.c "$SRC"/mqtt_{config,rules}.c \
     "$R/driver-common/driver_main.c" "${POOL[@]}" "$CACHE/lib/libjson-c.a" \
     -L"$MQ/lib" -lmosquitto -Wl,-rpath,"$MQ/lib" -lssl -lcrypto -lpthread -lrt -lm
@@ -51,5 +51,6 @@ echo "== two links"; python3 "$HERE/links_test.py" "$OUT/link_tool" "$MQ/bin" "$
 rm -f /dev/shm/mdcu_mqtttest*
 echo "== sparkplug"; python3 "$HERE/spb_test.py" "$OUT/mqtt-publisher" "$OUT/pool_tool" "$MQ/bin" "$OUT" || rc=1
 rm -f /dev/shm/mdcu_mqtttest*
+echo "== two services over REST"; python3 "$HERE/stack_test.py" "$OUT/st" || rc=1
 [ $rc = 0 ] && echo "ALL PASS" || echo "FAILED"
 exit $rc

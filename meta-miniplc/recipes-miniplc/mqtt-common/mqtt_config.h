@@ -1,17 +1,23 @@
 /*
- * mqtt_config.h --- MQTT publisher settings (design 03 §5, §6).
+ * mqtt_config.h --- MQTT publisher settings (design 03 §5, §6; design 04 §5).
+ *
+ * Two documents, one per service, each with its own broker, login, certificates
+ * and client id: JSON (mqtt.json) and Sparkplug B (sparkplug.json). They share the
+ * broker fields and their checks; mqc_config_t.kind says which one it is.
  *
  * One parser and one set of checks, shared by plc-firmware (validates a POST,
  * answers 400 with the reason), mqtt-publisher (reads the file on start) and the
  * HMI (shows broker and base topic). No libmosquitto, no pool, no I/O except
  * mqc_load() and mqc_default_client_id().
  *
- * Document (/etc/plc/mqtt.json, mode 0600):
+ * Both (mode 0600):
  *   { "enabled", "host", "port", "clientId", "username", "password",
- *     "keepAliveSec", "qos", "baseTopic", "tls": { "enabled", "verifyServer" },
- *     "json": { "enabled" },                      JSON publishing (default on)
- *     "sparkplug": { "enabled", "clientId", "groupId", "edgeNodeId", "primaryHostId",
- *                    "groups": [...], "minIntervalMs", "deadbands": { tag: number } },  design 04 §5
+ *     "keepAliveSec", "tls": { "enabled", "verifyServer" }, ...
+ * Sparkplug B (/etc/plc/sparkplug.json) adds:
+ *     "groupId", "edgeNodeId", "primaryHostId", "groups": [...], "minIntervalMs",
+ *     "deadbands": { tag: number } }
+ * JSON (/etc/plc/mqtt.json) adds:
+ *     "qos", "baseTopic",
  *     "rules": [ { "name", "enabled", "topic", "method",
  *                  "periodSec", "align",                        periodic
  *                  "trigger": {...}, "edge",                    bit
@@ -29,19 +35,23 @@
 #include <stdint.h>
 
 #define MQC_CONFIG_FILE      "/etc/plc/mqtt.json"
-/* TLS files, mode 0600, written by plc-firmware (REST), never in the JSON:
- * ca.pem (CA that signed the broker; none: the system store), cert.pem + key.pem
- * (client certificate, both or neither). */
+#define MQC_SPB_CONFIG_FILE  "/etc/plc/sparkplug.json"
+/* TLS files, mode 0600, one directory per service, written by plc-firmware
+ * (REST), never in the JSON: ca.pem (CA that signed the broker; none: the system
+ * store), cert.pem + key.pem (client certificate, both or neither). */
 #ifndef MQC_TLS_DIR
 #define MQC_TLS_DIR          "/etc/plc/mqtt"
 #endif
-#define MQC_TLS_CA           MQC_TLS_DIR "/ca.pem"
-#define MQC_TLS_CERT         MQC_TLS_DIR "/cert.pem"
-#define MQC_TLS_KEY          MQC_TLS_DIR "/key.pem"
+#ifndef MQC_SPB_TLS_DIR
+#define MQC_SPB_TLS_DIR      "/etc/plc/sparkplug"
+#endif
+#define MQC_TLS_CA           "ca.pem"
+#define MQC_TLS_CERT         "cert.pem"
+#define MQC_TLS_KEY          "key.pem"
 #define MQC_TLS_SYSTEM_CAS   "/etc/ssl/certs"
 /* Sparkplug bdSeq of the last connect (design 04 §7.2): one small write per connect. */
 #ifndef MQC_SPB_BDSEQ_FILE
-#define MQC_SPB_BDSEQ_FILE   "/etc/plc/mqtt_bdseq"
+#define MQC_SPB_BDSEQ_FILE   "/etc/plc/sparkplug_bdseq"
 #endif
 
 #define MQC_MAX_RULES        16
@@ -66,6 +76,7 @@
 #define MQC_SPB_DEFAULT_GROUP "flexidon"
 #define MQC_SPB_MIN_INTERVAL_MS 1000
 
+typedef enum { MQC_KIND_JSON = 0, MQC_KIND_SPB } mqc_kind_t;
 typedef enum { MQC_PERIODIC = 0, MQC_BIT, MQC_LEAVE_RANGE, MQC_ENTER_RANGE } mqc_method_t;
 typedef enum { MQC_EDGE_RISING = 1, MQC_EDGE_FALLING = 2, MQC_EDGE_BOTH = 3 } mqc_edge_t;
 typedef enum { MQC_T_U16 = 0, MQC_T_I16, MQC_T_U32, MQC_T_I32, MQC_T_F32 } mqc_regtype_t;
@@ -102,10 +113,11 @@ typedef struct {
 } mqc_rule_t;
 
 typedef struct {
+    mqc_kind_t kind;                    /* set by mqc_defaults() / mqc_spb_defaults() */
     bool       enabled;
     char       host[MQC_HOST_LEN];
     uint16_t   port;
-    char       client_id[MQC_ID_LEN];   /* "" = flexidon-<last 6 of MAC> */
+    char       client_id[MQC_ID_LEN];   /* "" = flexidon-<last 6 of MAC>, Sparkplug: + "-spb" */
     char       username[MQC_USER_LEN];
     char       password[MQC_PASS_LEN];
     bool       password_set;            /* "password" was present and not empty */
@@ -114,12 +126,10 @@ typedef struct {
     char       base_topic[MQC_TOPIC_LEN]; /* "" = flexidon/<client id> */
     bool       tls;
     bool       tls_verify;
-    bool       json_enabled;            /* "json.enabled", default true (design 04) */
+    /* MQC_KIND_SPB only */
     struct {
-        bool     enabled;
-        char     client_id[MQC_ID_LEN];         /* "" = <client id>-spb */
         char     group_id[MQC_SPB_ID_LEN];      /* default MQC_SPB_DEFAULT_GROUP */
-        char     edge_node_id[MQC_SPB_ID_LEN];  /* "" = the client id */
+        char     edge_node_id[MQC_SPB_ID_LEN];  /* "" = flexidon-<last 6 of MAC> */
         char     primary_host_id[MQC_SPB_ID_LEN]; /* "" = none */
         bool     has_groups;                    /* false: every tag group except mqtt */
         char     groups[MQC_SPB_MAX_GROUPS][MQC_TAG_LEN];
@@ -128,6 +138,7 @@ typedef struct {
         struct { char tag[MQC_TAG_LEN]; double value; } deadbands[MQC_SPB_MAX_DEADBANDS];
         uint32_t n_deadbands;
     } spb;
+    /* MQC_KIND_JSON only */
     mqc_rule_t rules[MQC_MAX_RULES];
     uint32_t   n_rules;
 } mqc_config_t;
@@ -137,15 +148,18 @@ struct json_object;
 /* Defaults: disabled, port 1883, keep-alive 30, QoS 1, TLS off with server
  * check on, no rules. */
 void mqc_defaults(mqc_config_t *c);
+void mqc_spb_defaults(mqc_config_t *c);
 
 /* Parse and check a whole document. On error returns -1 and writes the first
  * problem to err as "<field>: <reason>", e.g. "rules[2].low: must be below high".
  * Unknown keys are ignored. The tag names are checked for form only, not that
  * the tag exists (a Modbus device may be added later). */
 int mqc_parse(struct json_object *doc, mqc_config_t *c, char *err, size_t errlen);
+int mqc_spb_parse(struct json_object *doc, mqc_config_t *c, char *err, size_t errlen);
 
 /* Read and parse a file. A missing file gives the defaults and returns 0. */
 int mqc_load(const char *path, mqc_config_t *c, char *err, size_t errlen);
+int mqc_spb_load(const char *path, mqc_config_t *c, char *err, size_t errlen);
 
 /* Back to a document. with_secret = false leaves out the password and adds
  * "passwordSet" instead (what REST GET answers). */
@@ -155,8 +169,12 @@ struct json_object *mqc_to_json(const mqc_config_t *c, bool with_secret);
 void mqc_default_client_id(char *out, size_t n);
 /* The client id and base topic in use, with the defaults filled in. */
 void mqc_client_id(const mqc_config_t *c, char *out, size_t n);
-/* Sparkplug client id and edge node id in use (design 04 §5). */
-void mqc_spb_client_id(const mqc_config_t *c, char *out, size_t n);
+/* "<tls dir of this service>/<name>", name = MQC_TLS_CA, ... */
+void mqc_tls_path(const mqc_config_t *c, const char *name, char *out, size_t n);
+/* Would the broker see both as one client (and keep dropping one)? True if both are
+ * on, with the same host, port and client id. */
+bool mqc_same_client(const mqc_config_t *a, const mqc_config_t *b);
+/* Sparkplug edge node id in use (design 04 §5). */
 void mqc_spb_edge_node_id(const mqc_config_t *c, char *out, size_t n);
 /* Is this tag group published over Sparkplug? (never "mqtt" by default) */
 bool mqc_spb_group_on(const mqc_config_t *c, const char *group);

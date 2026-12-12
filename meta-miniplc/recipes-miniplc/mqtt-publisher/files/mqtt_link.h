@@ -1,9 +1,9 @@
 /*
  * mqtt_link.h --- one connection to the broker (design 03 §4, §7; design 04 §4).
  *
- * The publisher opens one link per payload: JSON and Sparkplug B, each with its
- * own client id, last will, 1024 ring buffer, reconnect backoff and status, so a
- * problem on one does not hold up the other.
+ * JSON and Sparkplug B each run as their own process with one link: own broker,
+ * client id, last will, 1024 ring buffer, reconnect backoff and status, so a
+ * problem or a restart of one does not touch the other.
  *
  * libmosquitto runs on the link's own network thread, so DNS, connect timeouts
  * and a dead broker never hold up rule sampling. After every (re)connect the link
@@ -11,7 +11,7 @@
  * retained status and meta; Sparkplug: the births) and calls mql_release(); then
  * the queue goes out oldest first. A clean stop sends the owner's last message
  * itself (JSON "offline", Sparkplug NDEATH). Reconnects back off 1, 2, 4 ... 60 s.
- * TLS: files in MQC_TLS_DIR (CA, client certificate and key); failures are
+ * TLS: files from mqc_tls_path() (CA, client certificate and key); failures are
  * reported in words ("broker certificate not trusted: check the CA").
  *
  * All calls are thread safe. Callbacks (on_message) run on the network thread
@@ -27,7 +27,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define MQTT_PUBLISHER_VERSION "0.10.0"
+#define MQTT_PUBLISHER_VERSION "0.11.0"
 
 #define MQL_MAX_PAYLOAD   8192     /* bigger data messages are not sent (§7.3) */
 #define MQL_PER_PUMP      2        /* pump every 100 ms -> at most 20 messages/s */
@@ -74,7 +74,7 @@ typedef struct {
      * new will with mql_set_will() (Sparkplug: NDEATH with the next bdSeq) */
     void      (*before_connect)(void *ud, mql_t *l);
     void       *ud;
-    int         stagger_ms;     /* added to every reconnect wait (two links do not retry together) */
+    int         stagger_ms;     /* added to every reconnect wait (the two services do not retry together) */
 } mql_opts_t;
 
 /* Starts the network thread. NULL if out of memory. */

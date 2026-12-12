@@ -5,8 +5,8 @@ import { getMasterConfig, getMasterStatus } from "../api/modbus.js";
 import { getStatus as getPlcStatus } from "../api/plc.js";
 import { getDlmsConfig, getDlmsStatus } from "../api/dlms.js";
 import { isModbusConfigured, isDlmsConfigured } from "../domain/protocols.js";
-import { getMqttStatus } from "../api/mqtt.js";
-import { mqttBadge } from "../domain/mqtt.js";
+import { getMqttStatus, getSparkplugStatus } from "../api/mqtt.js";
+import { mqttBadge, spbBadge } from "../domain/mqtt.js";
 import { getTimezone, fmtInZone, zoneOffsetLabel } from "../api/timezone.js";
 import { formatUptime } from "../domain/sysmap.js";
 import { getNetwork, getHealth } from "../api/network.js";
@@ -73,14 +73,17 @@ function plcTile(s) {
   return { name, state: "off", detail: "Stopped" };
 }
 
-// MQTT appears once it is switched on; the dot follows the broker connection.
+// JSON and Sparkplug B: a tile each once switched on; the dot follows its broker.
 function mqttTile(st) {
-  const name = "MQTT";
   const b = mqttBadge(st);
-  const n = (st?.rules || []).filter((r) => r.enabled).length;
-  if (st?.state === "connected")
-    return { name, state: "ok", detail: `Connected \u00B7 ${n} rule${n === 1 ? "" : "s"}${st.buffered ? ` \u00B7 ${st.buffered} waiting` : ""}` };
-  return { name, state: b.dot, detail: st?.state === "error" && st.buffered ? `${b.text} \u00B7 ${st.buffered} waiting` : b.text };
+  const n = (st.rules || []).filter((r) => r.enabled).length;
+  const wait = st.buffered ? ` \u00B7 ${st.buffered} waiting` : "";
+  return { name: "MQTT JSON", state: b.dot, detail: st.state === "connected" ? `Connected \u00B7 ${n} rule${n === 1 ? "" : "s"}${wait}` : b.text + wait };
+}
+function spbTile(st) {
+  const b = spbBadge(st);
+  const wait = st.buffered ? ` \u00B7 ${st.buffered} waiting` : "";
+  return { name: "Sparkplug B", state: b.dot, detail: st.state === "online" ? `Online \u00B7 ${st.metrics} metrics${wait}` : b.text + wait };
 }
 
 function useProtocolTiles() {
@@ -98,10 +101,12 @@ function useProtocolTiles() {
   const dlSt = usePoll(() => (dlOn ? getDlmsStatus() : Promise.resolve(null)), 2000, [dlOn]);
   const plc = usePoll(getPlcStatus, 2000);
   const mq = usePoll(getMqttStatus, 2000);
+  const sp = usePoll(getSparkplugStatus, 2000);
   const tiles = [];
   if (mbOn) tiles.push(masterTile(mb.connection.transport === "rtu" ? "Modbus RTU" : "Modbus TCP", mb, mbSt.data?.status, "read"));
   if (dlOn) tiles.push(masterTile("DLMS / COSEM", dl, dlSt.data?.status, "reading"));
   if (!mq.error && mq.data?.enabled) tiles.push(mqttTile(mq.data));
+  if (!sp.error && sp.data?.enabled) tiles.push(spbTile(sp.data));
   tiles.push(plcTile(plc.error ? null : plc.data));
   return tiles;
 }

@@ -15,7 +15,9 @@ the test broker, with the test pool played by pool_tool, read with spb_decode.py
   timestamps, seq at send time, live DATA after; a tag change drops the backlog.
 7 primary host: no births until STATE online (3.0 JSON and 2.2 text), NDEATH and
   reconnect when it goes offline.
-Also JSON and Sparkplug together, and no sanitizer reports.
+Two services: JSON and Sparkplug each to their own broker at the same time; the
+JSON broker down or a save (restart) on either side leaves the other connected,
+with its buffered messages. And no sanitizer reports.
 """
 import json
 import os
@@ -205,18 +207,15 @@ pub = None
 
 
 def config(**spb):
-    c = {"enabled": True, "host": "127.0.0.1", "port": PORT, "clientId": "fxspb", "keepAliveSec": 5,
-         "json": {"enabled": False},
-         "sparkplug": dict({"enabled": True, "groupId": G, "edgeNodeId": N, "minIntervalMs": 500,
-                            "deadbands": {"modbus1.temp": 1.0}}, **spb)}
-    return c
+    return dict({"enabled": True, "host": "127.0.0.1", "port": PORT, "clientId": "fxspb", "keepAliveSec": 5,
+                 "groupId": G, "edgeNodeId": N, "minIntervalMs": 500, "deadbands": {"modbus1.temp": 1.0}}, **spb)
 
 
 def start(cfg):
     global pub
     with open(CFG, "w") as f:
         json.dump(cfg, f)
-    pub = subprocess.Popen([PUB, "--config", CFG, "--status", STATUS], stderr=open(LOG, "a"), stdout=subprocess.DEVNULL,
+    pub = subprocess.Popen([PUB, "--sparkplug", "--config", CFG, "--status", STATUS], stderr=open(LOG, "a"), stdout=subprocess.DEVNULL,
                            env=env)
 
 
@@ -238,11 +237,11 @@ def status():
 def wait_state(want, timeout=3.0):
     end = time.time() + timeout
     while time.time() < end:
-        st = status().get("sparkplug", {})
+        st = status()
         if st.get("state") == want:
             return st
         time.sleep(0.1)
-    return status().get("sparkplug", {})
+    return status()
 
 
 def by_name(p):
@@ -310,9 +309,9 @@ for dev, p in [("", NB)] + list(D.items()):
             ALIAS[x["alias"]] = (dev, x["name"], x["datatype"])
 time.sleep(0.6)
 st = status()
-sp = st.get("sparkplug", {})
+sp = st
 check(sp.get("state") == "online" and sp.get("bdSeq") == 0 and sp.get("metrics") == 10 and sp.get("devices") == 2
-      and sp.get("clientId") == "fxspb-spb" and st.get("jsonEnabled") is False, "status file: online, bdSeq 0, 10 metrics, 2 devices",
+      and sp.get("clientId") == "fxspb" and "rules" not in st, "status file: online, bdSeq 0, 10 metrics, 2 devices",
       sp)
 rg = spb_regs()
 check(rg["flags"] & 3 == 3 and rg["connected"] == 1 and rg["metrics"] == 10 and rg["devices"] == 2 and rg["bdseq"] == 0,
@@ -405,7 +404,7 @@ time.sleep(1.5)
 check(not since(i9, "NBIRTH"), "Reboot, rebirth=false, garbage: no births")
 log = open(LOG).read()
 check("NCMD Node Control/Reboot ignored" in log and "not a Sparkplug payload" in log, "and logged")
-check(status()["sparkplug"]["rebirths"] == 2 and spb_regs()["rebirths"] == 2, "2 rebirths counted")
+check(status()["rebirths"] == 2 and spb_regs()["rebirths"] == 2, "2 rebirths counted")
 i10 = mark()
 pool("more")                                        # + meter1.current
 nb = wait(i10, "NBIRTH")
@@ -423,7 +422,7 @@ check(len(dd) == 1 and dd[0][1] == f"{T}/DDEATH/{N}/modbus1" and "seq" in dd[0][
       [x[1] for x in dd])
 check(nb and dd and nb[0][0] >= dd[0][0] and [x[1] for x in since(i11, "DBIRTH")] == [f"{T}/DBIRTH/{N}/meter1"],
       "then NBIRTH and only DBIRTH meter1")
-st = status()["sparkplug"]
+st = status()
 check(st["devices"] == 1 and st["metrics"] == 8, "status: 1 device, 8 metrics", st)
 
 print("== step 3: the will and bdSeq")
@@ -452,7 +451,7 @@ for k in range(5):
     pool("set plc.arr %d 2 3" % (10 + k))
     time.sleep(0.7)
 time.sleep(0.5)
-st = status()["sparkplug"]
+st = status()
 check(st["state"] != "online" and st["buffered"] >= 5, f"down: {st['buffered']} DATA buffered", st)
 backlog_ts_max = time.time()
 i15 = mark()
@@ -486,10 +485,10 @@ time.sleep(1.5)
 for k in range(3):
     pool("set plc.arr %d 2 3" % (20 + k))
     time.sleep(0.6)
-b_before = status()["sparkplug"]["buffered"]
+b_before = status()["buffered"]
 pool("unit meter1.voltage kV")
 time.sleep(0.5)
-st = status()["sparkplug"]
+st = status()
 check(b_before >= 3 and st["buffered"] == 0 and st["dropped"] >= b_before, f"tag list changed: {b_before} dropped", st)
 i17 = mark()
 broker_start()
@@ -505,7 +504,7 @@ send(STATE3, b"", retain=True)
 i18 = mark()
 start(config(primaryHostId="scada1"))
 time.sleep(3)
-st = status()["sparkplug"]
+st = status()
 check(not since(i18, "NBIRTH") and st["state"] == "waiting for host" and st["hostOnline"] is False,
       "no STATE: connected, no births, waiting for host", st)
 send(STATE3, json.dumps({"online": True, "timestamp": int(time.time() * 1000)}).encode(), retain=True)
@@ -533,26 +532,108 @@ check(len(nb) == 1, "Sparkplug 2.2 STATE/ign ONLINE also works")
 stop()
 send("STATE/ign", b"", retain=True)
 
-print("== JSON and Sparkplug together")
+print("== two services, two brokers")
+PORT2 = free_port()
+conf2 = os.path.join(WORK, "json-broker.conf")
+with open(conf2, "w") as f:
+    f.write(f"listener {PORT2} 127.0.0.1\nallow_anonymous true\npersistence false\n")
+JCFG, JSTATUS = os.path.join(WORK, "two-mqtt.json"), os.path.join(WORK, "two-mqtt-status.json")
+jmsgs = []
+
+
+def broker2_start():
+    p = subprocess.Popen([BROKER, "-c", conf2], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    for _ in range(50):
+        try:
+            socket.create_connection(("127.0.0.1", PORT2), 0.2).close()
+            break
+        except OSError:
+            time.sleep(0.05)
+    q = subprocess.Popen([SUB, "-h", "127.0.0.1", "-p", str(PORT2), "-t", "#", "-v"], stdout=subprocess.PIPE, text=True)
+    threading.Thread(target=lambda: [jmsgs.append(x.rstrip("\n")) for x in q.stdout], daemon=True).start()
+    time.sleep(0.3)
+    return p, q
+
+
+def jstart():
+    with open(JCFG, "w") as f:
+        json.dump({"enabled": True, "host": "127.0.0.1", "port": PORT2, "clientId": "fxjson", "baseTopic": "fxjson", "keepAliveSec": 5,
+                   "rules": [{"name": "p", "method": "periodic", "periodSec": 1, "data": {"tags": ["meter1.*"]}}]}, f)
+    return subprocess.Popen([PUB, "--config", JCFG, "--status", JSTATUS], stderr=open(LOG, "a"), stdout=subprocess.DEVNULL, env=env)
+
+
+def jstatus():
+    for _ in range(20):
+        try:
+            with open(JSTATUS) as f:
+                return json.load(f)
+        except (OSError, ValueError):
+            time.sleep(0.1)
+    return {}
+
+
+def jdata():
+    return [json.loads(x.split(" ", 1)[1]) for x in jmsgs if x.startswith("fxjson/data/p ")]
+
+
+b2, s2 = broker2_start()
 i21 = mark()
-c = config()
-c["json"] = {"enabled": True}
-c["baseTopic"] = "fxjson"
-c["rules"] = [{"name": "p", "method": "periodic", "periodSec": 1, "data": {"tags": ["meter1.*"]}}]
-start(c)
+jp = jstart()
+start(config())
 nb = wait(i21, "NBIRTH")
 time.sleep(2.5)
-with lock:
-    js = [m for m in msgs[i21:] if m[1] == "fxjson/data/p"]
-st = status()
-check(nb and len(js) >= 2 and st["connected"] and st["sparkplug"]["connected"] and st["clientId"] == "fxspb"
-      and st["sparkplug"]["clientId"] == "fxspb-spb", "both connected, JSON data and Sparkplug births", (len(js), st.get("state")))
-i22 = mark()
+js, st = jstatus(), status()
+check(nb and len(jdata()) >= 2 and js["connected"] and st["connected"] and js["broker"].endswith(str(PORT2))
+      and st["broker"].endswith(str(PORT)), "both connected, each to its own broker", (js.get("state"), st.get("state")))
+check(not any(x.startswith("spBv1.0") for x in jmsgs) and not [m for m in msgs[i21:] if m[1].startswith("fxjson")],
+      "no payload reaches the other's broker")
+
+b2.terminate()
+b2.wait(5)
+s2.terminate()
+time.sleep(3.5)
+js = jstatus()
+check(js["state"] == "error" and js["buffered"] >= 2 and status()["state"] == "online",
+      f"JSON broker down: JSON buffers ({js['buffered']}), Sparkplug stays online")
+check(js["pid"] and st["connects"] == status()["connects"], "and did not reconnect")
+
+n0, jpid = js["buffered"], js["pid"]
+i23 = mark()
 stop()
-time.sleep(0.5)
-with lock:
-    off = [m for m in msgs[i22:] if m[1] == "fxjson/status"]
-check(wait(i22, "NDEATH") and off and b'"online":false' in off[0][2], "clean stop: NDEATH and JSON offline")
+start(config(minIntervalMs=600))            # what a save on the Sparkplug page does
+nb = wait(i23, "NBIRTH")
+wait_state("online")
+js = jstatus()
+check(nb and js["pid"] == jpid and js["buffered"] >= n0 and js["dropped"] == 0,
+      f"Sparkplug saved and restarted: the JSON buffer is kept ({n0} -> {js['buffered']})")
+jmsgs.clear()
+b2, s2 = broker2_start()
+end = time.time() + 40
+while time.time() < end and not (jstatus().get("connected") and jstatus().get("buffered") == 0):
+    time.sleep(0.2)
+time.sleep(1.2)
+ts = [x["ts"] for x in jdata()]
+check(len(ts) >= n0 and all(900 <= b - a <= 1100 for a, b in zip(ts, ts[1:])), f"JSON broker back: {len(ts)} messages, no gap", ts)
+
+i24 = mark()
+st = status()
+jp.terminate()
+jp.wait(15)
+jp = jstart()                               # what a save on the JSON page does
+time.sleep(2)
+s3 = status()
+check(jstatus().get("connected") and s3["pid"] == st["pid"] and s3["connects"] == st["connects"] and s3["state"] == "online"
+      and not since(i24, "NDEATH") and not since(i24, "NBIRTH"), "JSON saved and restarted: Sparkplug not touched", s3)
+
+jmsgs.clear()
+i22 = mark()
+jp.terminate()
+jp.wait(15)
+stop()
+check(wait(i22, "NDEATH") and any(x.startswith("fxjson/status ") and '"online":false' in x for x in jmsgs),
+      "clean stop: NDEATH and JSON offline, each at its broker")
+s2.terminate()
+b2.terminate()
 
 sub.terminate()
 broker_stop()

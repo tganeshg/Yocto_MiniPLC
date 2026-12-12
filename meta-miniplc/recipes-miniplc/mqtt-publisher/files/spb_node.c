@@ -502,7 +502,7 @@ spn_t *spn_start(const mqc_config_t *c, const char *bdseq_file)
     spb_buf_init(&n->tmp);
     snprintf(n->group, sizeof(n->group), "%s", c->spb.group_id);
     mqc_spb_edge_node_id(c, n->node, sizeof(n->node));
-    mqc_spb_client_id(c, n->client_id, sizeof(n->client_id));
+    mqc_client_id(c, n->client_id, sizeof(n->client_id));
     snprintf(n->t_nbirth, sizeof(n->t_nbirth), "spBv1.0/%s/NBIRTH/%s", n->group, n->node);
     snprintf(n->t_ndata, sizeof(n->t_ndata), "spBv1.0/%s/NDATA/%s", n->group, n->node);
     snprintf(n->t_ndeath, sizeof(n->t_ndeath), "spBv1.0/%s/NDEATH/%s", n->group, n->node);

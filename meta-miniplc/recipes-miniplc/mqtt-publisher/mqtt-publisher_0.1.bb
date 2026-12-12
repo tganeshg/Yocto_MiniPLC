@@ -1,8 +1,8 @@
 SUMMARY = "FlexiDon iX MQTT publisher (standalone process)"
 DESCRIPTION = "Publishes tags and registers from the shared pool to an MQTT \
-broker as JSON, periodically or on bit and range triggers (design 03). The \
-only binary that links libmosquitto; screens read its status from the pool."
-PR = "r8"
+broker as JSON, periodically or on bit and range triggers (design 03), and as a \
+Sparkplug B edge node (design 04): two services, each with its own broker. The only binary that links libmosquitto; screens read its status from the pool."
+PR = "r9"
 
 LICENSE = "MIT"
 LIC_FILES_CHKSUM = "file://${COMMON_LICENSE_DIR}/MIT;md5=0835ade698e0bcf8506ecda2f7b4f302"
@@ -30,6 +30,7 @@ SRC_URI = "file://CMakeLists.txt \
            file://driver_main.c \
            file://driver_main.h \
            file://mqtt-publisher.init \
+           file://sparkplug-publisher.init \
            "
 
 S = "${WORKDIR}"
@@ -40,15 +41,25 @@ inherit cmake pkgconfig update-rc.d
 DEPENDS += "libmdcu-pool json-c mosquitto openssl"
 RDEPENDS:${PN} += "libmdcu-pool json-c libmosquitto1 ca-certificates"
 
-INITSCRIPT_PACKAGES = "${PN}"
+# update-rc.d handles one init script per package: the Sparkplug service has its own.
+PACKAGES =+ "${PN}-sparkplug"
+SUMMARY:${PN}-sparkplug = "FlexiDon iX Sparkplug B publisher service"
+RDEPENDS:${PN} += "${PN}-sparkplug"
+# not RDEPENDS back on ${PN}: the script checks that the binary is there
+
+INITSCRIPT_PACKAGES = "${PN} ${PN}-sparkplug"
 INITSCRIPT_NAME:${PN} = "mqtt-publisher"
 INITSCRIPT_PARAMS:${PN} = "defaults 93 07"
+INITSCRIPT_NAME:${PN}-sparkplug = "sparkplug-publisher"
+INITSCRIPT_PARAMS:${PN}-sparkplug = "defaults 94 06"
 
 FILES:${PN} += "${sysconfdir}/init.d/mqtt-publisher"
+FILES:${PN}-sparkplug = "${sysconfdir}/init.d/sparkplug-publisher"
 
 do_install:append() {
     install -d ${D}${sysconfdir}/init.d
     install -m 0755 ${WORKDIR}/mqtt-publisher.init ${D}${sysconfdir}/init.d/mqtt-publisher
+    install -m 0755 ${WORKDIR}/sparkplug-publisher.init ${D}${sysconfdir}/init.d/sparkplug-publisher
 }
 
 COMPATIBLE_MACHINE = "^rpi$"

@@ -9,6 +9,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 
 #ifndef MQC_MAC_FILE                       /* the test uses its own */
 #define MQC_MAC_FILE "/sys/class/net/eth0/address"
@@ -199,7 +200,13 @@ void mqc_defaults(mqc_config_t *c)
     c->keepalive_s = 30;
     c->qos = 1;
     c->tls_verify = true;
-    c->json_enabled = true;
+}
+
+void mqc_spb_defaults(mqc_config_t *c)
+{
+    mqc_defaults(c);
+    c->kind = MQC_KIND_SPB;
+    c->qos = 0;                                  /* Sparkplug DATA, the spec's choice */
     snprintf(c->spb.group_id, sizeof(c->spb.group_id), "%s", MQC_SPB_DEFAULT_GROUP);
     c->spb.min_interval_ms = MQC_SPB_MIN_INTERVAL_MS;
 }
@@ -214,32 +221,27 @@ static int parse_spb(struct json_object *o, mqc_config_t *c, char *err, size_t e
 {
     struct json_object *v;
     long long x;
-    const char *P = "sparkplug.";
-    if (get_bool(o, "enabled", false, &c->spb.enabled, P, err, en)) return -1;
-    if (get_str(o, "clientId", "", c->spb.client_id, sizeof(c->spb.client_id), P, err, en)) return -1;
-    if (!chars_ok(c->spb.client_id, MQC_ID_LEN - 1, true, 0x21, 0x7E))
-        return fail(err, en, "sparkplug.clientId", "printable characters, no spaces");
-    if (get_str(o, "groupId", MQC_SPB_DEFAULT_GROUP, c->spb.group_id, sizeof(c->spb.group_id), P, err, en)) return -1;
+    if (get_str(o, "groupId", MQC_SPB_DEFAULT_GROUP, c->spb.group_id, sizeof(c->spb.group_id), "", err, en)) return -1;
     if (!spb_id_ok(c->spb.group_id, false))
-        return fail(err, en, "sparkplug.groupId", "1 to 64 printable characters, no spaces, / + or #");
-    if (get_str(o, "edgeNodeId", "", c->spb.edge_node_id, sizeof(c->spb.edge_node_id), P, err, en)) return -1;
+        return fail(err, en, "groupId", "1 to 64 printable characters, no spaces, / + or #");
+    if (get_str(o, "edgeNodeId", "", c->spb.edge_node_id, sizeof(c->spb.edge_node_id), "", err, en)) return -1;
     if (!spb_id_ok(c->spb.edge_node_id, true))
-        return fail(err, en, "sparkplug.edgeNodeId", "up to 64 printable characters, no spaces, / + or #");
-    if (get_str(o, "primaryHostId", "", c->spb.primary_host_id, sizeof(c->spb.primary_host_id), P, err, en)) return -1;
+        return fail(err, en, "edgeNodeId", "up to 64 printable characters, no spaces, / + or #");
+    if (get_str(o, "primaryHostId", "", c->spb.primary_host_id, sizeof(c->spb.primary_host_id), "", err, en)) return -1;
     if (!spb_id_ok(c->spb.primary_host_id, true))
-        return fail(err, en, "sparkplug.primaryHostId", "up to 64 printable characters, no spaces, / + or #");
-    if (get_int(o, "minIntervalMs", MQC_SPB_MIN_INTERVAL_MS, 100, 60000, &x, P, err, en)) return -1;
+        return fail(err, en, "primaryHostId", "up to 64 printable characters, no spaces, / + or #");
+    if (get_int(o, "minIntervalMs", MQC_SPB_MIN_INTERVAL_MS, 100, 60000, &x, "", err, en)) return -1;
     c->spb.min_interval_ms = (uint32_t)x;
 
     if (json_object_object_get_ex(o, "groups", &v) && !json_object_is_type(v, json_type_null)) {
-        if (!json_object_is_type(v, json_type_array)) return fail(err, en, "sparkplug.groups", "must be a list");
+        if (!json_object_is_type(v, json_type_array)) return fail(err, en, "groups", "must be a list");
         size_t n = json_object_array_length(v);
-        if (n > MQC_SPB_MAX_GROUPS) return fail(err, en, "sparkplug.groups", "at most %d groups", MQC_SPB_MAX_GROUPS);
+        if (n > MQC_SPB_MAX_GROUPS) return fail(err, en, "groups", "at most %d groups", MQC_SPB_MAX_GROUPS);
         c->spb.has_groups = true;
         for (size_t i = 0; i < n; i++) {
             struct json_object *g = json_object_array_get_idx(v, i);
             char f[48];
-            snprintf(f, sizeof(f), "sparkplug.groups[%zu]", i);
+            snprintf(f, sizeof(f), "groups[%zu]", i);
             const char *s = json_object_is_type(g, json_type_string) ? json_object_get_string(g) : NULL;
             if (!s || !tag_id_ok(s) || strchr(s, '.')) return fail(err, en, f, "a tag group name, e.g. \"meter1\"");
             for (uint32_t k = 0; k < c->spb.n_groups; k++)
@@ -248,13 +250,13 @@ static int parse_spb(struct json_object *o, mqc_config_t *c, char *err, size_t e
         }
     }
     if (json_object_object_get_ex(o, "deadbands", &v) && !json_object_is_type(v, json_type_null)) {
-        if (!json_object_is_type(v, json_type_object)) return fail(err, en, "sparkplug.deadbands", "must be an object");
+        if (!json_object_is_type(v, json_type_object)) return fail(err, en, "deadbands", "must be an object");
         json_object_object_foreach(v, key, val) {
             char f[MQC_TAG_LEN + 32];
-            snprintf(f, sizeof(f), "sparkplug.deadbands.%s", key);
-            if (!tag_id_ok(key)) return fail(err, en, "sparkplug.deadbands", "\"%.64s\" is not a tag id", key);
+            snprintf(f, sizeof(f), "deadbands.%s", key);
+            if (!tag_id_ok(key)) return fail(err, en, "deadbands", "\"%.64s\" is not a tag id", key);
             if (c->spb.n_deadbands >= MQC_SPB_MAX_DEADBANDS)
-                return fail(err, en, "sparkplug.deadbands", "at most %d", MQC_SPB_MAX_DEADBANDS);
+                return fail(err, en, "deadbands", "at most %d", MQC_SPB_MAX_DEADBANDS);
             if (!json_object_is_type(val, json_type_int) && !json_object_is_type(val, json_type_double))
                 return fail(err, en, f, "must be a number");
             double d = json_object_get_double(val);
@@ -418,11 +420,11 @@ static int parse_rule(struct json_object *r, mqc_rule_t *rule, const char *path,
     return parse_data(r, rule, path, err, en);
 }
 
-int mqc_parse(struct json_object *doc, mqc_config_t *c, char *err, size_t en)
+/* The fields both documents have. */
+static int parse_broker(struct json_object *doc, mqc_config_t *c, char *err, size_t en)
 {
-    struct json_object *tls, *rules, *js, *spb;
+    struct json_object *tls;
     long long x;
-    mqc_defaults(c);
     if (err && en) err[0] = '\0';
     if (!doc || !json_object_is_type(doc, json_type_object)) return fail(err, en, "document", "must be a JSON object");
 
@@ -431,14 +433,6 @@ int mqc_parse(struct json_object *doc, mqc_config_t *c, char *err, size_t en)
         if (!json_object_is_type(tls, json_type_object)) return fail(err, en, "tls", "must be an object");
         if (get_bool(tls, "enabled", false, &c->tls, "tls.", err, en)) return -1;
         if (get_bool(tls, "verifyServer", true, &c->tls_verify, "tls.", err, en)) return -1;
-    }
-    if (json_object_object_get_ex(doc, "json", &js) && !json_object_is_type(js, json_type_null)) {
-        if (!json_object_is_type(js, json_type_object)) return fail(err, en, "json", "must be an object");
-        if (get_bool(js, "enabled", true, &c->json_enabled, "json.", err, en)) return -1;
-    }
-    if (json_object_object_get_ex(doc, "sparkplug", &spb) && !json_object_is_type(spb, json_type_null)) {
-        if (!json_object_is_type(spb, json_type_object)) return fail(err, en, "sparkplug", "must be an object");
-        if (parse_spb(spb, c, err, en)) return -1;
     }
     if (get_str(doc, "host", "", c->host, sizeof(c->host), "", err, en)) return -1;
     if (!chars_ok(c->host, MQC_HOST_LEN - 1, true, 0x21, 0x7E) || strpbrk(c->host, "/@#?"))
@@ -457,6 +451,22 @@ int mqc_parse(struct json_object *doc, mqc_config_t *c, char *err, size_t en)
     c->password_set = c->password[0] != '\0';
     if (get_int(doc, "keepAliveSec", 30, 5, 600, &x, "", err, en)) return -1;
     c->keepalive_s = (uint16_t)x;
+    if (c->enabled && !c->host[0]) return fail(err, en, "host", "is required when this connection is on");
+    return 0;
+}
+
+int mqc_spb_parse(struct json_object *doc, mqc_config_t *c, char *err, size_t en)
+{
+    mqc_spb_defaults(c);
+    return parse_broker(doc, c, err, en) || parse_spb(doc, c, err, en) ? -1 : 0;
+}
+
+int mqc_parse(struct json_object *doc, mqc_config_t *c, char *err, size_t en)
+{
+    struct json_object *rules;
+    long long x;
+    mqc_defaults(c);
+    if (parse_broker(doc, c, err, en)) return -1;
     if (get_int(doc, "qos", 1, 0, 1, &x, "", err, en)) return -1;
     c->qos = (uint8_t)x;
     if (get_str(doc, "baseTopic", "", c->base_topic, sizeof(c->base_topic), "", err, en)) return -1;
@@ -489,26 +499,13 @@ int mqc_parse(struct json_object *doc, mqc_config_t *c, char *err, size_t en)
             }
         }
     }
-    if (c->enabled && !c->host[0]) return fail(err, en, "host", "is required when MQTT is on");
-    if (c->enabled && !c->json_enabled && !c->spb.enabled)
-        return fail(err, en, "json.enabled", "JSON or Sparkplug B must be on when MQTT is on");
-    if (c->spb.enabled) {
-        char a[MQC_ID_LEN], b[MQC_ID_LEN + 8];
-        mqc_client_id(c, a, sizeof(a));
-        mqc_spb_client_id(c, b, sizeof(b));
-        if (!strcmp(a, b)) return fail(err, en, "sparkplug.clientId", "must differ from clientId (the broker would drop one)");
-        mqc_spb_edge_node_id(c, b, sizeof(b));
-        if (!spb_id_ok(b, false))
-            return fail(err, en, "sparkplug.edgeNodeId", "needed: the client id \"%s\" has / + or #", b);
-    }
-    if (c->enabled && c->json_enabled && c->n_rules == 0)
-        return fail(err, en, "rules", "at least one rule when JSON publishing is on");
+    if (c->enabled && c->n_rules == 0) return fail(err, en, "rules", "at least one rule when JSON publishing is on");
     return 0;
 }
 
-int mqc_load(const char *path, mqc_config_t *c, char *err, size_t en)
+static int load(const char *path, bool spb, mqc_config_t *c, char *err, size_t en)
 {
-    mqc_defaults(c);
+    (spb ? mqc_spb_defaults : mqc_defaults)(c);
     if (err && en) err[0] = '\0';
     FILE *f = fopen(path, "r");
     if (!f) return 0;
@@ -521,19 +518,22 @@ int mqc_load(const char *path, mqc_config_t *c, char *err, size_t en)
     struct json_object *doc = too_big ? NULL : json_tokener_parse(buf);
     free(buf);
     if (!doc) {
-        mqc_defaults(c);
+        (spb ? mqc_spb_defaults : mqc_defaults)(c);
         return fail(err, en, path, too_big ? "larger than 256 kB" : "not valid JSON");
     }
-    int rc = mqc_parse(doc, c, err, en);
+    int rc = (spb ? mqc_spb_parse : mqc_parse)(doc, c, err, en);
     json_object_put(doc);
     if (rc) {
         char why[256];
         snprintf(why, sizeof(why), "%s", err ? err : "");
-        mqc_defaults(c);
+        (spb ? mqc_spb_defaults : mqc_defaults)(c);
         return fail(err, en, path, "%s", why);
     }
     return 0;
 }
+
+int mqc_load(const char *path, mqc_config_t *c, char *err, size_t en) { return load(path, false, c, err, en); }
+int mqc_spb_load(const char *path, mqc_config_t *c, char *err, size_t en) { return load(path, true, c, err, en); }
 
 /* ---- back to JSON ------------------------------------------------------------ */
 
@@ -549,7 +549,7 @@ static struct json_object *ref_json(const mqc_ref_t *r, bool control)
 
 struct json_object *mqc_to_json(const mqc_config_t *c, bool with_secret)
 {
-    struct json_object *o = json_object_new_object(), *tls = json_object_new_object(), *rules = json_object_new_array();
+    struct json_object *o = json_object_new_object(), *tls = json_object_new_object(), *rules;
     json_object_object_add(o, "enabled", json_object_new_boolean(c->enabled));
     json_object_object_add(o, "host", json_object_new_string(c->host));
     json_object_object_add(o, "port", json_object_new_int(c->port));
@@ -558,28 +558,26 @@ struct json_object *mqc_to_json(const mqc_config_t *c, bool with_secret)
     if (with_secret) json_object_object_add(o, "password", json_object_new_string(c->password));
     else json_object_object_add(o, "passwordSet", json_object_new_boolean(c->password_set));
     json_object_object_add(o, "keepAliveSec", json_object_new_int(c->keepalive_s));
-    json_object_object_add(o, "qos", json_object_new_int(c->qos));
-    json_object_object_add(o, "baseTopic", json_object_new_string(c->base_topic));
     json_object_object_add(tls, "enabled", json_object_new_boolean(c->tls));
     json_object_object_add(tls, "verifyServer", json_object_new_boolean(c->tls_verify));
     json_object_object_add(o, "tls", tls);
-    struct json_object *js = json_object_new_object();
-    json_object_object_add(js, "enabled", json_object_new_boolean(c->json_enabled));
-    json_object_object_add(o, "json", js);
-    struct json_object *sp = json_object_new_object(), *gs = json_object_new_array(), *db = json_object_new_object();
-    json_object_object_add(sp, "enabled", json_object_new_boolean(c->spb.enabled));
-    json_object_object_add(sp, "clientId", json_object_new_string(c->spb.client_id));
-    json_object_object_add(sp, "groupId", json_object_new_string(c->spb.group_id));
-    json_object_object_add(sp, "edgeNodeId", json_object_new_string(c->spb.edge_node_id));
-    json_object_object_add(sp, "primaryHostId", json_object_new_string(c->spb.primary_host_id));
-    for (uint32_t i = 0; i < c->spb.n_groups; i++) json_object_array_add(gs, json_object_new_string(c->spb.groups[i]));
-    if (c->spb.has_groups) json_object_object_add(sp, "groups", gs);
-    else json_object_put(gs);
-    json_object_object_add(sp, "minIntervalMs", json_object_new_int((int)c->spb.min_interval_ms));
-    for (uint32_t i = 0; i < c->spb.n_deadbands; i++)
-        json_object_object_add(db, c->spb.deadbands[i].tag, json_object_new_double(c->spb.deadbands[i].value));
-    json_object_object_add(sp, "deadbands", db);
-    json_object_object_add(o, "sparkplug", sp);
+    if (c->kind == MQC_KIND_SPB) {
+        struct json_object *gs = json_object_new_array(), *db = json_object_new_object();
+        json_object_object_add(o, "groupId", json_object_new_string(c->spb.group_id));
+        json_object_object_add(o, "edgeNodeId", json_object_new_string(c->spb.edge_node_id));
+        json_object_object_add(o, "primaryHostId", json_object_new_string(c->spb.primary_host_id));
+        for (uint32_t i = 0; i < c->spb.n_groups; i++) json_object_array_add(gs, json_object_new_string(c->spb.groups[i]));
+        if (c->spb.has_groups) json_object_object_add(o, "groups", gs);
+        else json_object_put(gs);
+        json_object_object_add(o, "minIntervalMs", json_object_new_int((int)c->spb.min_interval_ms));
+        for (uint32_t i = 0; i < c->spb.n_deadbands; i++)
+            json_object_object_add(db, c->spb.deadbands[i].tag, json_object_new_double(c->spb.deadbands[i].value));
+        json_object_object_add(o, "deadbands", db);
+        return o;
+    }
+    json_object_object_add(o, "qos", json_object_new_int(c->qos));
+    json_object_object_add(o, "baseTopic", json_object_new_string(c->base_topic));
+    rules = json_object_new_array();
     for (uint32_t i = 0; i < c->n_rules; i++) {
         const mqc_rule_t *r = &c->rules[i];
         struct json_object *j = json_object_new_object(), *d = json_object_new_object();
@@ -636,22 +634,30 @@ void mqc_default_client_id(char *out, size_t n)
 
 void mqc_client_id(const mqc_config_t *c, char *out, size_t n)
 {
-    if (c->client_id[0]) snprintf(out, n, "%s", c->client_id);
-    else mqc_default_client_id(out, n);
+    if (c->client_id[0]) { snprintf(out, n, "%s", c->client_id); return; }
+    char id[MQC_ID_LEN];
+    mqc_default_client_id(id, sizeof(id));
+    snprintf(out, n, "%s%s", id, c->kind == MQC_KIND_SPB ? "-spb" : "");
 }
 
-void mqc_spb_client_id(const mqc_config_t *c, char *out, size_t n)
+void mqc_tls_path(const mqc_config_t *c, const char *name, char *out, size_t n)
 {
-    char id[MQC_ID_LEN];
-    if (c->spb.client_id[0]) { snprintf(out, n, "%s", c->spb.client_id); return; }
-    mqc_client_id(c, id, sizeof(id));
-    snprintf(out, n, "%s-spb", id);
+    snprintf(out, n, "%s/%s", c->kind == MQC_KIND_SPB ? MQC_SPB_TLS_DIR : MQC_TLS_DIR, name);
+}
+
+bool mqc_same_client(const mqc_config_t *a, const mqc_config_t *b)
+{
+    char x[MQC_ID_LEN], y[MQC_ID_LEN];
+    if (!a->enabled || !b->enabled || a->port != b->port || strcasecmp(a->host, b->host)) return false;
+    mqc_client_id(a, x, sizeof(x));
+    mqc_client_id(b, y, sizeof(y));
+    return !strcmp(x, y);
 }
 
 void mqc_spb_edge_node_id(const mqc_config_t *c, char *out, size_t n)
 {
     if (c->spb.edge_node_id[0]) snprintf(out, n, "%s", c->spb.edge_node_id);
-    else mqc_client_id(c, out, n);
+    else mqc_default_client_id(out, n);
 }
 
 bool mqc_spb_group_on(const mqc_config_t *c, const char *group)

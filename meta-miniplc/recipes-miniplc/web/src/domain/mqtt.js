@@ -145,3 +145,42 @@ export function relTimeMs(ms) {
 
 /** Is a number inside low..high now (for the editor's live hint)? */
 export const inside = (v, lo, hi) => v != null && v >= Number(lo) && v <= Number(hi);
+
+// ---- Sparkplug B (design 04) ----------------------------------------------------
+
+/** Sparkplug ids are topic levels: 1 to 64 printable characters, no spaces, / + or #. */
+export const spbIdOk = (s, mayBeEmpty) => (s === "" ? !!mayBeEmpty : s.length <= 64 && /^[\x21-\x7e]+$/.test(s) && !/[/+#]/.test(s));
+
+/** Badge of the Sparkplug service from its status: { color, text, dot }. */
+export function spbBadge(st) {
+  if (st?.state === "online") return { color: "success", text: "Online", dot: "ok" };
+  if (st?.state === "waiting for host") return { color: "warning", text: "Waiting for the primary host", dot: "warn" };
+  return mqttBadge(st);
+}
+
+export const SPB_NODE_GROUPS = ["sys", "io", "plc"];
+
+/** Is a tag group published over Sparkplug with these settings? */
+export const spbGroupOn = (spb, g) => (spb?.groups ? spb.groups.includes(g) : g !== "mqtt");
+
+/**
+ * What a Sparkplug host will see, from the tags there are now (the device does the
+ * same from its tag table): { node: [metric names], devices: [{ name, metrics }] }.
+ */
+export function spbPreview(spb, tags) {
+  const node = [], devs = new Map();
+  for (const t of tags || []) {
+    const dot = t.id.indexOf(".");
+    const g = dot < 0 ? t.id : t.id.slice(0, dot);
+    if (!spbGroupOn(spb, g)) continue;
+    const isNode = dot < 0 || SPB_NODE_GROUPS.includes(g);
+    const base = (isNode ? t.id : t.id.slice(dot + 1)).replaceAll(".", "/");
+    const names = t.count > 1 ? Array.from({ length: t.count }, (_, i) => `${base}/${i}`) : [base];
+    if (isNode) node.push(...names);
+    else {
+      if (!devs.has(g)) devs.set(g, []);
+      devs.get(g).push(...names);
+    }
+  }
+  return { node, devices: [...devs].map(([name, metrics]) => ({ name, metrics })) };
+}

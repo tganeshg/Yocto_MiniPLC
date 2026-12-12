@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import { getMqttConfig, getMqttStatus, saveMqttConfig } from "../api/mqtt.js";
 import { usePoll } from "../hooks/usePoll.js";
 import { useTags } from "../hooks/useTags.js";
@@ -8,77 +8,28 @@ import {
   METHODS, METHOD_LABEL, EDGES, REG_TYPES, mqttBadge, ruleSummary, dataSummary, fullTopic,
   ruleProblems, blankRule, cleanRule, tagGroups, relTimeMs, topicOk, inside,
 } from "../domain/mqtt.js";
+import { BrokerCard, BufferBar, Field, LoadState, Stat, useBrokerSettings } from "../components/MqttBroker.jsx";
 
 /*
- * IoT > MQTT --- the device publishes tags and pool registers to a broker as JSON
- * (design 03). LIVE: GET/POST /api/config/mqtt and /api/config/mqtt/status. A save
- * restarts the mqtt-publisher process. Up to 16 rules, each one of four methods:
- * periodic, trigger bit, value leaves a range, value enters a range. While the
- * broker cannot be reached, up to 1024 messages wait in memory.
+ * IoT > MQTT > JSON --- the device publishes tags and pool registers to a broker as
+ * JSON (design 03). LIVE: GET/POST /api/config/mqtt and /api/config/mqtt/status. A
+ * save restarts this publisher only; Sparkplug B (MqttSparkplug.jsx) has its own
+ * broker and is not touched. Up to 16 rules, each one of four methods: periodic,
+ * trigger bit, value leaves a range, value enters a range. While the broker cannot
+ * be reached, up to 1024 messages wait in memory.
  */
 
 let _k = 0;
 const key = () => `r${++_k}`;
 const withKeys = (rules) => (rules || []).map((r) => ({ ...r, _key: key() }));
+const prepare = (c) => ({ ...c, rules: withKeys(c.rules) });
 const NUMERIC = (t) => t.type !== "string";
 const BITTABLE = (t) => t.type !== "string" && !t.type.startsWith("f");
-
-/* One TLS file: stored or not, replace with a .pem from this PC, or remove.
-   value: undefined keep, "" remove, { name, text } new. */
-function PemFile({ label, stored, value, onChange, accept = ".pem,.crt,.cer,.key" }) {
-  const id = useMemo(() => `pem-${label.replace(/\W/g, "")}`, [label]);
-  const pick = (ev) => {
-    const f = ev.target.files?.[0];
-    ev.target.value = "";
-    if (!f) return;
-    if (f.size > 32 * 1024) { onChange({ name: f.name, error: "bigger than 32 kB" }); return; }
-    const r = new FileReader();
-    r.onload = () => onChange({ name: f.name, text: String(r.result) });
-    r.readAsText(f);
-  };
-  let state;
-  if (value === "") state = <span className="text-warning">removed on save</span>;
-  else if (value?.error) state = <span className="text-danger">{value.name}: {value.error}</span>;
-  else if (value) state = <span className="text-info">{value.name} (saved on save)</span>;
-  else state = stored ? <span className="text-success"><i className="bi bi-check-lg" /> stored</span> : <span className="text-secondary">none</span>;
-  return (
-    <div className="d-flex align-items-center gap-2 mb-2 small">
-      <span className="text-secondary" style={{ width: 132 }}>{label}</span>
-      <span className="flex-grow-1 text-truncate">{state}</span>
-      <label className="btn btn-outline-secondary btn-sm mb-0" htmlFor={id}>Choose…</label>
-      <input id={id} type="file" accept={accept} className="d-none" onChange={pick} />
-      {(stored || value) && value !== "" && (
-        <button className="btn btn-outline-danger btn-sm" title="Remove" onClick={() => onChange(stored ? "" : undefined)}><i className="bi bi-x-lg" /></button>
-      )}
-      {value !== undefined && <button className="btn btn-link btn-sm p-0" onClick={() => onChange(undefined)}>undo</button>}
-    </div>
-  );
-}
-
-function Field({ label, children, hint, className = "mb-3" }) {
-  return (
-    <div className={className}>
-      <label className="form-label small text-secondary mb-1">{label}</label>
-      {children}
-      {hint && <div className="form-text small">{hint}</div>}
-    </div>
-  );
-}
-
-function Stat({ label, children }) {
-  return (
-    <div className="col d-flex justify-content-between">
-      <dt className="text-secondary fw-normal">{label}</dt>
-      <dd className="mb-0 fw-semibold text-end">{children}</dd>
-    </div>
-  );
-}
 
 // ---- status card ---------------------------------------------------------------
 function StatusCard({ st, error }) {
   const b = mqttBadge(error ? null : st);
   const on = st && st.enabled && st.running && st.state !== "off";
-  const pct = on ? Math.min(100, Math.round((st.buffered / (st.capacity || 1024)) * 100)) : 0;
   return (
     <div className="mdcu-card h-100">
       <div className="mdcu-stat-label mb-0">Status</div>
@@ -95,10 +46,7 @@ function StatusCard({ st, error }) {
             <Stat label="Dropped">{st.dropped ? <span className="text-danger">{st.dropped.toLocaleString()}</span> : 0}</Stat>
             <Stat label="Connects">{st.connects}</Stat>
           </dl>
-          <div className="small text-secondary mb-1">Buffer: {st.buffered} of {st.capacity || 1024} messages waiting</div>
-          <div className="progress" style={{ height: 6 }} title="Messages waiting for the broker">
-            <div className={`progress-bar ${pct > 80 ? "bg-danger" : pct > 30 ? "bg-warning" : "bg-success"}`} style={{ width: `${pct}%` }} />
-          </div>
+          <BufferBar st={st} what="messages" />
           <div className="small text-secondary mt-2 text-truncate" title={st.baseTopic}>
             Client <span className="font-monospace">{st.clientId}</span> · topics under <span className="font-monospace">{st.baseTopic}/</span>
           </div>
@@ -109,8 +57,8 @@ function StatusCard({ st, error }) {
       ) : (
         <div className="small text-secondary">
           {error ? "The device did not answer." : st?.state === "stopped"
-            ? "MQTT is on, but the publisher is not running."
-            : "MQTT is off. Switch it on, enter the broker and save."}
+            ? "JSON publishing is on, but the publisher is not running."
+            : "Off. Switch it on, enter the broker and save."}
         </div>
       )}
     </div>
@@ -361,98 +309,22 @@ function RuleEditor({ rule, cfg, tags, limits, onSave, onCancel }) {
 }
 
 // ---- page ------------------------------------------------------------------------------
-export default function Mqtt() {
-  const [cfg, setCfg] = useState(null);
-  const [loadErr, setLoadErr] = useState(null);
-  const [dirty, setDirty] = useState(false);
-  const [saving, setSaving] = useState(false);
-  const [saveErr, setSaveErr] = useState(null);
-  const [savedMsg, setSavedMsg] = useState(false);
-  const [password, setPassword] = useState("");
-  const [clearPw, setClearPw] = useState(false);
-  const [pem, setPem] = useState({});            // ca, cert, key: see PemFile
+export default function MqttJson() {
+  const f = useBrokerSettings(getMqttConfig, saveMqttConfig, prepare);
+  const { cfg, patch, dirty } = f;
   const [editing, setEditing] = useState(null);
-
-  const load = async () => {
-    setLoadErr(null);
-    try {
-      const c = await getMqttConfig();
-      setCfg({ ...c, rules: withKeys(c.rules) });
-      setDirty(false);
-      setPassword("");
-      setClearPw(false);
-      setPem({});
-    } catch (e) {
-      setLoadErr(e?.message || "no answer");
-    }
-  };
-  useEffect(() => { load(); }, []);
-
   const { tags } = useTags(2000);
   const { data: st, error: stErr } = usePoll(getMqttStatus, 2000);
   const ruleSt = useMemo(() => Object.fromEntries((st?.rules || []).map((x) => [x.name, x])), [st]);
 
-  if (loadErr) {
-    return <div className="alert alert-danger small"><i className="bi bi-exclamation-triangle me-1" />The device did not answer: {loadErr} <button className="btn btn-link btn-sm" onClick={load}>Try again</button></div>;
-  }
-  if (!cfg) {
-    return (
-      <div className="mdcu-card d-flex align-items-center gap-2">
-        <div className="spinner-border spinner-border-sm text-secondary" role="status" />
-        <span className="text-secondary small">Loading MQTT settings…</span>
-      </div>
-    );
-  }
+  if (f.loadErr || !cfg) return <LoadState f={f} />;
 
   const limits = cfg.limits || {};
-  const setC = (k, coerce = (v) => v) => (ev) => {
-    const v = ev.target.type === "checkbox" ? ev.target.checked : ev.target.value;
-    setCfg((c) => ({ ...c, [k]: coerce(v) }));
-    setDirty(true);
-  };
-  const int = (v) => (v === "" ? "" : parseInt(v, 10));
-  const setRules = (f) => { setCfg((c) => ({ ...c, rules: f(c.rules) })); setDirty(true); };
-
-  const hostMissing = cfg.enabled && !cfg.host.trim();
-  const noRules = cfg.enabled && !cfg.rules.length;
-  const badPort = !(cfg.port >= 1 && cfg.port <= 65535);
-  const badKa = !(cfg.keepAliveSec >= 5 && cfg.keepAliveSec <= 600);
+  const setRules = (fn) => patch((c) => ({ rules: fn(c.rules) }));
   const badBase = !topicOk(cfg.baseTopic || "");
-  const tls = cfg.tls || { enabled: false, verifyServer: true };
-  const stored = cfg.tlsFiles || {};
-  const has = (k) => (pem[k] === undefined ? !!stored[k] : pem[k] !== "" && !pem[k]?.error);
-  const pemBad = Object.values(pem).some((v) => v?.error);
-  const pairBad = has("cert") !== has("key");
-  const setTls = (k) => (ev) => {
-    const v = ev.target.checked;
-    setCfg((c) => {
-      const t = { ...(c.tls || { enabled: false, verifyServer: true }), [k]: v };
-      let port = c.port;
-      if (k === "enabled") port = v && port === 1883 ? 8883 : !v && port === 8883 ? 1883 : port;
-      return { ...c, tls: t, port };
-    });
-    setDirty(true);
-  };
-  const setPemK = (k) => (v) => { setPem((p) => ({ ...p, [k]: v })); setDirty(true); };
-  const canSave = (dirty || !cfg.saved) && !saving && !hostMissing && !noRules && !badPort && !badKa && !badBase && !pemBad && !pairBad;
-
-  const onSave = async () => {
-    setSaving(true);
-    setSaveErr(null);
-    try {
-      const files = {};
-      for (const k of ["ca", "cert", "key"]) if (pem[k] !== undefined) files[k] = pem[k] === "" ? "" : pem[k].text;
-      await saveMqttConfig(cfg, clearPw ? "" : password ? password : undefined, files);
-      setDirty(false);
-      setSavedMsg(true);
-      setTimeout(() => setSavedMsg(false), 4000);
-      await load();
-    } catch (e) {
-      setSaveErr(e?.message || "save failed");
-    } finally {
-      setSaving(false);
-    }
-  };
+  const problems = [];
+  if (cfg.enabled && !cfg.rules.length) problems.push("Add at least one rule");
+  if (badBase) problems.push("Check the base topic");
 
   const nextName = () => {
     for (let i = 1; ; i++) if (!cfg.rules.some((r) => r.name === `rule${i}`)) return `rule${i}`;
@@ -462,128 +334,34 @@ export default function Mqtt() {
     <>
       <p className="text-secondary mb-3">
         Publish tags and pool registers to an MQTT broker as JSON: periodically, on a trigger bit, or when a value
-        leaves or comes back into a range. While the broker cannot be reached, up to 1024 messages wait in memory and
-        are sent oldest first afterwards.
+        leaves or comes back into a range. While the broker cannot be reached, up to 1024 messages wait in memory
+        and are sent oldest first afterwards.
       </p>
       {!cfg.saved && (
         <div className="alert alert-info py-2 px-3 small">
           <i className="bi bi-info-circle me-1" />Not set up yet. The rules below are a suggestion: one message every 10 s per tag group.
-          Enter the broker, switch MQTT on and save.
+          Enter the broker, switch it on and save.
         </div>
       )}
-      {cfg.fileError && <div className="alert alert-warning py-2 px-3 small">The saved settings file is not valid ({cfg.fileError}); MQTT stays off until it is saved again.</div>}
+      {cfg.fileError && <div className="alert alert-warning py-2 px-3 small">The saved settings file is not valid ({cfg.fileError}); JSON publishing stays off until it is saved again.</div>}
 
       <div className="row g-3">
         <div className="col-12 col-lg-7">
-          <div className="mdcu-card h-100">
-            <div className="d-flex align-items-center justify-content-between mb-3">
-              <div className="d-flex align-items-center gap-2">
-                <div className="mdcu-stat-label mb-0">Broker</div>
-                <span className="badge text-bg-secondary">MQTT 3.1.1 · JSON</span>
-              </div>
-              <div className="form-check form-switch mb-0">
-                <input className="form-check-input" type="checkbox" role="switch" id="mqttEnabled" checked={cfg.enabled} onChange={setC("enabled")} />
-                <label className="form-check-label small" htmlFor="mqttEnabled">Enabled</label>
-              </div>
-            </div>
-            <div className="row g-3">
-              <div className="col-8">
-                <Field label="Host name or IP address">
-                  <input className={`form-control form-control-sm ${hostMissing ? "is-invalid" : ""}`} value={cfg.host} onChange={setC("host")} placeholder="broker.example.com" maxLength={253} />
-                </Field>
-              </div>
-              <div className="col-4">
-                <Field label="Port" hint="1883, 8883 with TLS">
-                  <input className={`form-control form-control-sm ${badPort ? "is-invalid" : ""}`} type="number" min="1" max="65535" value={cfg.port} onChange={setC("port", int)} />
-                </Field>
-              </div>
-            </div>
-            <div className="row g-3">
-              <div className="col-6">
-                <Field label="Client ID" hint="Empty: the default. Must be unique on the broker.">
-                  <input className="form-control form-control-sm font-monospace" value={cfg.clientId} onChange={setC("clientId")} placeholder={cfg.defaults?.clientId} maxLength={64} />
-                </Field>
-              </div>
-              <div className="col-6">
-                <Field label="Base topic" hint={badBase ? "No spaces, + or #, no / at either end" : `Status at ${(cfg.baseTopic || cfg.defaults?.baseTopic)}/status`}>
-                  <input className={`form-control form-control-sm font-monospace ${badBase ? "is-invalid" : ""}`} value={cfg.baseTopic} onChange={setC("baseTopic")}
-                    placeholder={cfg.clientId ? `flexidon/${cfg.clientId}` : cfg.defaults?.baseTopic} maxLength={96} />
-                </Field>
-              </div>
-            </div>
-            <div className="row g-3">
-              <div className="col-6">
-                <Field label="User name" hint="Empty: no login">
-                  <input className="form-control form-control-sm" value={cfg.username} onChange={setC("username")} autoComplete="off" maxLength={128} />
-                </Field>
-              </div>
-              <div className="col-6">
-                <Field label="Password" hint={cfg.passwordSet ? "A password is stored; leave empty to keep it." : "Never shown again after saving."}>
-                  <input className="form-control form-control-sm" type="password" autoComplete="new-password" value={password} disabled={clearPw}
-                    placeholder={cfg.passwordSet ? "(unchanged)" : ""} onChange={(e) => { setPassword(e.target.value); setDirty(true); }} maxLength={128} />
-                  {cfg.passwordSet && (
-                    <div className="form-check mt-1">
-                      <input className="form-check-input" type="checkbox" id="mqClearPw" checked={clearPw} onChange={(e) => { setClearPw(e.target.checked); setDirty(true); }} />
-                      <label className="form-check-label small" htmlFor="mqClearPw">Remove the stored password</label>
-                    </div>
-                  )}
-                </Field>
-              </div>
-            </div>
-            <div className="row g-3">
-              <div className="col-4">
-                <Field label="Keep-alive (s)" hint="5 to 600">
-                  <input className={`form-control form-control-sm ${badKa ? "is-invalid" : ""}`} type="number" min="5" max="600" value={cfg.keepAliveSec} onChange={setC("keepAliveSec", int)} />
-                </Field>
-              </div>
-              <div className="col-4">
-                <Field label="QoS" hint="1: the broker confirms each message">
-                  <select className="form-select form-select-sm" value={cfg.qos} onChange={setC("qos", int)}>
-                    <option value={1}>1 — at least once</option>
-                    <option value={0}>0 — at most once</option>
-                  </select>
-                </Field>
-              </div>
-              <div className="col-4">
-                <Field label="TLS" hint="Encrypted link to the broker">
-                  <div className="form-check form-switch">
-                    <input className="form-check-input" type="checkbox" role="switch" id="mqTls" checked={tls.enabled} onChange={setTls("enabled")} />
-                    <label className="form-check-label small" htmlFor="mqTls">{tls.enabled ? "On" : "Off"}</label>
-                  </div>
-                </Field>
-              </div>
-            </div>
-            {tls.enabled && (
-              <div className="border rounded p-2 mb-3">
-                <div className="form-check mb-2">
-                  <input className="form-check-input" type="checkbox" id="mqVerify" checked={tls.verifyServer} onChange={setTls("verifyServer")} />
-                  <label className="form-check-label small" htmlFor="mqVerify">Check the broker certificate and host name</label>
-                </div>
-                {!tls.verifyServer && (
-                  <div className="alert alert-warning py-1 px-2 small"><i className="bi bi-shield-exclamation me-1" />
-                    Not checking: the link is encrypted, but anyone in between can pretend to be the broker. For tests only.</div>
-                )}
-                <PemFile label="CA certificate" stored={stored.ca} value={pem.ca} onChange={setPemK("ca")} />
-                <div className="form-text small mt-n1 mb-2">None: the public CAs built into the device (for a broker with a public certificate).</div>
-                <PemFile label="Client certificate" stored={stored.cert} value={pem.cert} onChange={setPemK("cert")} />
-                <PemFile label="Client key" stored={stored.key} value={pem.key} onChange={setPemK("key")} accept=".pem,.key" />
-                <div className={`form-text small ${pairBad ? "text-danger" : ""}`}>
-                  {pairBad ? "The client certificate and its key go together." : "Only if the broker asks for a client certificate. PEM files, key without a pass phrase. Never shown again after saving."}
-                </div>
-              </div>
-            )}
-            <div className="d-flex align-items-center gap-2 flex-wrap">
-              <button className="btn btn-primary btn-sm" disabled={!canSave} onClick={onSave}>
-                {saving && <span className="spinner-border spinner-border-sm me-1" role="status" />}Save &amp; Apply
-              </button>
-              <button className="btn btn-outline-secondary btn-sm" disabled={saving} onClick={load}>Reload</button>
-              {dirty && !saving && <span className="text-warning small">Unsaved changes</span>}
-              {savedMsg && <span className="text-success small"><i className="bi bi-check-lg me-1" />Saved; the publisher restarted.</span>}
-              {hostMissing && <span className="text-danger small">Enter the broker</span>}
-              {noRules && <span className="text-danger small">Add at least one rule</span>}
-            </div>
-            {saveErr && <div className="alert alert-danger py-2 px-3 small mb-0 mt-2"><i className="bi bi-exclamation-triangle me-1" />{saveErr}</div>}
-          </div>
+          <BrokerCard f={f} id="mqtt" problems={problems}
+            topicField={
+              <Field label="Base topic" hint={badBase ? "No spaces, + or #, no / at either end" : `Status at ${(cfg.baseTopic || cfg.defaults?.baseTopic)}/status`}>
+                <input className={`form-control form-control-sm font-monospace ${badBase ? "is-invalid" : ""}`} value={cfg.baseTopic} onChange={(e) => patch({ baseTopic: e.target.value })}
+                  placeholder={cfg.clientId ? `flexidon/${cfg.clientId}` : cfg.defaults?.baseTopic} maxLength={96} />
+              </Field>
+            }
+            qosField={
+              <Field label="QoS" hint="1: the broker confirms each message">
+                <select className="form-select form-select-sm" value={cfg.qos} onChange={(e) => patch({ qos: parseInt(e.target.value, 10) })}>
+                  <option value={1}>1 — at least once</option>
+                  <option value={0}>0 — at most once</option>
+                </select>
+              </Field>
+            } />
         </div>
         <div className="col-12 col-lg-5">
           <StatusCard st={st} error={stErr} />
@@ -591,7 +369,7 @@ export default function Mqtt() {
       </div>
 
       <div className="mdcu-card mt-3">
-        <div className="d-flex align-items-center justify-content-between mb-2">
+        <div className="d-flex align-items-center justify-content-between mb-2 gap-2 flex-wrap">
           <div className="mdcu-stat-label mb-0">Rules <span className="text-secondary">· {cfg.rules.length} of {limits.rules || 16}</span></div>
           <button className="btn btn-outline-primary btn-sm" disabled={cfg.rules.length >= (limits.rules || 16)}
             onClick={() => setEditing({ ...blankRule("periodic", nextName()), _key: key(), _new: true })}>

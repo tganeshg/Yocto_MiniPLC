@@ -10,8 +10,10 @@ the Pi publishes to, and checks over REST:
   - the publisher restarts on a save, connects, publishes; /status, the pool
     registers MDCU_SYS_MQT_* and the tags mqtt.* agree
   - broker stopped: state error, reason refused, messages buffered; back: sent
+  - Sparkplug B on at the same time with its own broker, login and CA; a save of
+    one does not restart the other (more of that on the PC: stack_test.py)
   - switched off: state off
-The settings file that was there before is put back at the end.
+The settings files that were there before (both services) are put back at the end.
 
 Env: PI_IP (default 10.42.0.252), HOST_IP (default: this PC as the Pi sees it).
 """
@@ -157,6 +159,9 @@ broker_start()
 sub = subscribe()
 saved = ssh(f"[ -e {CFG} ] && cat {CFG}")
 TLSDIR = "/etc/plc/mqtt"
+SPB_FILES = "sparkplug.json sparkplug sparkplug_bdseq"
+ssh(f"rm -rf /home/root/spb.bak; mkdir -p /home/root/spb.bak; cd /etc/plc; for f in {SPB_FILES}; do [ -e $f ] && mv $f /home/root/spb.bak/; done;"
+    " /etc/init.d/sparkplug-publisher restart >/dev/null 2>&1")
 had_tls_dir = ssh(f"[ -d {TLSDIR} ] && echo yes").strip() == "yes"
 if had_tls_dir:
     ssh(f"rm -rf /home/root/mqtt-tls.bak; cp -a {TLSDIR} /home/root/mqtt-tls.bak")
@@ -174,11 +179,7 @@ try:
     check(g["defaults"]["clientId"].startswith("flexidon-") and g["defaults"]["baseTopic"] == "flexidon/" + g["defaults"]["clientId"],
           "defaults: client id from the MAC, base topic", g["defaults"])
     check(g["limits"]["rules"] == 16 and g["limits"]["buffer"] == 1024, "limits")
-    d = g["defaults"]
-    check(d["sparkplugClientId"] == d["clientId"] + "-spb" and d["edgeNodeId"] == d["clientId"] and d["groupId"] == "flexidon"
-          and d["minIntervalMs"] == 1000, "Sparkplug defaults (design 04 §5)", d)
-    check(g["json"] == {"enabled": True} and g["sparkplug"]["enabled"] is False and "sys" in g["tagGroups"]
-          and "mqtt" not in g["tagGroups"], "JSON on, Sparkplug off, tag groups listed", (g["json"], g["sparkplug"], g["tagGroups"]))
+    check("json" not in g and "sparkplug" not in g, "only the JSON settings here")
     check("password" not in g and g["passwordSet"] is False, "no password")
     st = wait_state("off", 6)
     check(st["state"] == "off" and st["running"] is True, "status: off, publisher running", st)
@@ -192,12 +193,7 @@ try:
     for change, field in (({"port": 0}, "port"), ({"baseTopic": "a/#"}, "baseTopic"),
                           ({"rules": [dict(good["rules"][1], low=50, high=40)]}, "rules[0].low"),
                           ({"rules": [dict(good["rules"][0], periodSec=0)]}, "rules[0].periodSec"),
-                          ({"rules": [dict(good["rules"][0], method="sometimes")]}, "rules[0].method"),
-                          ({"json": {"enabled": False}}, "json.enabled"),
-                          ({"sparkplug": {"enabled": True, "clientId": "fxapi-pi"}}, "sparkplug.clientId"),
-                          ({"sparkplug": {"groupId": "a/b"}}, "sparkplug.groupId"),
-                          ({"sparkplug": {"minIntervalMs": 50}}, "sparkplug.minIntervalMs"),
-                          ({"sparkplug": {"deadbands": {"sys.cpu_temp": -1}}}, "sparkplug.deadbands.sys.cpu_temp")):
+                          ({"rules": [dict(good["rules"][0], method="sometimes")]}, "rules[0].method")):
         code, r = call("/config/mqtt", dict(good, **change))
         check(code == 400 and (r or {}).get("error", "").startswith(field), f"{change} -> 400 \"{(r or {}).get('error')}\"")
     check(ssh(f"[ -e {CFG} ] && echo yes").strip() == "", "nothing saved")
@@ -315,6 +311,38 @@ try:
           and ssh(f"ls {TLSDIR}").strip() == "", "all gone", (r or {}).get("tlsFiles"))
     check(wait_state("connected", 20)["state"] == "connected", "plain again")
 
+    print("== Sparkplug B at the same time, its own settings (design 04)")
+    code, g = call("/config/sparkplug")
+    check(code == 200 and not g["saved"] and not g["enabled"] and g["defaults"]["clientId"].endswith("-spb") and "sys" in g["tagGroups"]
+          and "mqtt" not in g["tagGroups"], "not set up, defaults, tag groups", g.get("defaults"))
+    call("/config/mqtt", dict(good, username="", password=""))
+    js = wait_state("connected", 20)
+    spb = {"enabled": True, "host": HOST, "port": TLS_PORT, "clientId": "fxapi-spb", "tls": {"enabled": True, "verifyServer": True},
+           "groupId": "fxapi", "edgeNodeId": "pi", "username": "u2", "password": "spb-pw", "tlsFiles": {"ca": PEM("good-ca.pem")}}
+    for change, field in (({"host": ""}, "host"), ({"groupId": "a/b"}, "groupId"), ({"minIntervalMs": 50}, "minIntervalMs"),
+                          ({"deadbands": {"sys.cpu_temp": -1}}, "deadbands.sys.cpu_temp"),
+                          ({"port": PORT, "tls": {"enabled": False}, "clientId": "fxapi-pi"}, "clientId: JSON")):
+        code, r = call("/config/sparkplug", dict(spb, **change))
+        check(code == 400 and (r or {}).get("error", "").startswith(field), f"{change} -> 400 \"{(r or {}).get('error')}\"")
+    code, r = call("/config/sparkplug", spb)
+    check(code == 200 and "password" not in r and r["passwordSet"], "saved", r)
+    end = time.time() + 30
+    while time.time() < end and call("/config/sparkplug/status")[1].get("state") != "online":
+        time.sleep(0.5)
+    sp, js2 = call("/config/sparkplug/status")[1], status()
+    check(sp["state"] == "online" and sp["broker"] == f"{HOST}:{TLS_PORT}", "online at its own (TLS) broker port",
+          {k: sp.get(k) for k in ("state", "err", "errText")})
+    check(js2["pid"] == js["pid"] and js2["connects"] == js["connects"] and js2["state"] == "connected", "JSON not restarted, still connected")
+    check(ssh("stat -c '%a' /etc/plc/sparkplug.json /etc/plc/sparkplug /etc/plc/sparkplug/ca.pem").split() == ["600", "700", "600"]
+          and ssh(f"ls {TLSDIR}").strip() == "", "own files and modes; nothing in the JSON folder")
+    v = call("/regs?start=80&count=18")[1]["values"]
+    check(v[0] & 3 == 3 and v[1] == 1, "pool SYS+80..: enabled, connected", v)
+    call("/config/mqtt", dict(good, qos=0))
+    wait_state("connected", 20)
+    sp2 = call("/config/sparkplug/status")[1]
+    check(sp2["pid"] == sp["pid"] and sp2["connects"] == sp["connects"], "a JSON save does not touch Sparkplug")
+    call("/config/sparkplug", dict(spb, enabled=False, tlsFiles={}))
+
     print("== switched off")
     call("/config/mqtt", dict(good, enabled=False))
     st = wait_state("off", 10)
@@ -326,6 +354,8 @@ finally:
     else:
         ssh(f"rm -f {CFG}")
     ssh(f"rm -rf {TLSDIR}" + (f"; mv /home/root/mqtt-tls.bak {TLSDIR}" if had_tls_dir else ""))
+    ssh(f"cd /etc/plc && rm -rf {SPB_FILES}; mv /home/root/spb.bak/* /etc/plc/ 2>/dev/null; rm -rf /home/root/spb.bak;"
+        " /etc/init.d/sparkplug-publisher restart >/dev/null 2>&1")
     ssh("/etc/init.d/mqtt-publisher restart >/dev/null 2>&1")
     print("(put the MQTT settings back)")
     shutil.rmtree(CERTS, ignore_errors=True)
