@@ -162,11 +162,10 @@ Steps 0-9 built and tested; details per step in the design, §13.
   **HMI** IoT tab, top row JSON, bottom row Sparkplug B.
 - **Versions:** mqtt-publisher r9 (0.11.0), plc-firmware r17, miniplc-hmi r27, mini-plc-web r10.
 - **Tests:** PC 580 checks; on the Pi `run_mqtt_api_test.py` 66/66, `run_mqtt_test.py`
-  34/34, `run_both_test.py --timing` 40/40 (worst scan start 0.17 ms probe, 0.25 ms
-  plc-runtime, 0 missed).
+  34/34, `run_both_test.py --timing` 40/40 and `--gate` 44/44 (TLS, rebirths, both brokers
+  dropped every 10 s): worst scan start 0.17 ms probe, 0.25 ms plc-runtime, 0 missed.
 
-**Open:** result of the timing gate with TLS, rebirths and broker drops (`--gate`); check
-with Ignition; the HMI IoT tab looked at on the panel.
+**Open:** check with Ignition; the HMI IoT tab looked at on the panel.
 
 ---
 

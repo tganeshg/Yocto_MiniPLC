@@ -364,7 +364,7 @@ own for Sparkplug B and for two entries in the menu, so steps 1 to 7 were rework
   clash message, phone width. HMI IoT and Overview checked as pictures: both connected,
   JSON refused with Sparkplug online.
 
-### Step 9: on the Pi, 2026-12-12 (gate and Ignition open)
+### Step 9: on the Pi, 2026-12-12 (Ignition open)
 
 - Installed on the Pi (publisher r9, firmware r17, HMI r27, web r10); the JSON settings
   saved by the version before load unchanged.
@@ -378,5 +378,10 @@ own for Sparkplug B and for two entries in the menu, so steps 1 to 7 were rework
 - `--timing`: 6.0 JSON messages a second (all tags plus 256 registers each) and 3.9
   Sparkplug ones, nothing lost. Worst scan start 0.17 ms (probe, all loads) and 0.25 ms
   (real plc-runtime, 2 minutes), 0 missed.
-- Open: the gate as written in §8 (`--gate`: TLS, rebirth every 5 s, brokers dropped every
-  10 s); Ignition, with the quality code for stale; the HMI seen on the panel.
+- **Timing gate (§8) passed**, `--gate` 44/44: TLS on both, a rebirth command every 5 s,
+  both brokers dropped every 10 s. 33 drops, 33 reconnects each, 64 rebirths; 2852 JSON
+  messages, none lost; neither publisher restarted. Worst scan start 0.16 ms (probe, all
+  loads) and 0.25 ms (real plc-runtime, 2 minutes), 0 missed. One difference from §8: not
+  every tag changed every scan, only those that do so on the device (counters, PLC
+  timing, the test program's values).
+- Open: Ignition, with the quality code for stale; the HMI seen on the panel.
