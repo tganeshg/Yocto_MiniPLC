@@ -147,8 +147,26 @@ Steps 0-9 built and tested; details per step in the design, §13.
   lost or sent twice). Jitter test with the publisher at 6 messages a second: probe 0.17 ms,
   plc-runtime 0.28 ms worst start, 0 missed.
 
-**Open:** Sparkplug B (design §12); a real cloud broker (only Mosquitto on the PC so far);
+**Open:** a real cloud broker (only Mosquitto on the PC so far);
 24-hour run; not yet in a flashed image (binaries copied to the Pi).
+
+### Sparkplug B (Docs/design/04-sparkplug.md), on the Pi since 2026-12-12
+
+- **Two services of one program**, each with its own broker, login, certificates, settings
+  and status: `mqtt-publisher` (JSON) and `sparkplug-publisher` (`mqtt-publisher
+  --sparkplug`). Saving one never disturbs the other. Settings `/etc/plc/sparkplug.json`
+  (0600), TLS files `/etc/plc/sparkplug/`, status `MDCU_SYS_SPB_*` and `mqtt.spb_*`.
+- **Edge node:** births with type, unit and quality, changes only, will, rebirth command,
+  primary host, backlog marked historical. No writes from the host.
+- **REST** `/api/config/sparkplug`; **web** IoT Protocols > MQTT > JSON / Sparkplug B;
+  **HMI** IoT tab, top row JSON, bottom row Sparkplug B.
+- **Versions:** mqtt-publisher r9 (0.11.0), plc-firmware r17, miniplc-hmi r27, mini-plc-web r10.
+- **Tests:** PC 580 checks; on the Pi `run_mqtt_api_test.py` 66/66, `run_mqtt_test.py`
+  34/34, `run_both_test.py --timing` 40/40 (worst scan start 0.17 ms probe, 0.25 ms
+  plc-runtime, 0 missed).
+
+**Open:** result of the timing gate with TLS, rebirths and broker drops (`--gate`); check
+with Ignition; the HMI IoT tab looked at on the panel.
 
 ---
 

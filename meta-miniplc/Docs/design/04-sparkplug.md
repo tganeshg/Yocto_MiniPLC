@@ -342,7 +342,7 @@ checks, the real publisher against the test broker and test pool, read with
 - Host suite ALL PASS twice: settings 161, rules 89, queue 22, encoder 23 + 28,
   publisher 65, TLS 14, outage 36, two links 21, Sparkplug 66.
 
-### Step 8: own broker for each, screens, 2026-12-12 (PC checks done, Pi open)
+### Step 8: own broker for each, screens, done 2026-12-12
 
 The first version of the page had one broker for both. The user asked for a broker of its
 own for Sparkplug B and for two entries in the menu, so steps 1 to 7 were reworked:
@@ -363,3 +363,20 @@ own for Sparkplug B and for two entries in the menu, so steps 1 to 7 were rework
 - Checked in the browser against that stack: each page, one failing, both online, the
   clash message, phone width. HMI IoT and Overview checked as pictures: both connected,
   JSON refused with Sparkplug online.
+
+### Step 9: on the Pi, 2026-12-12 (gate and Ignition open)
+
+- Installed on the Pi (publisher r9, firmware r17, HMI r27, web r10); the JSON settings
+  saved by the version before load unchanged.
+- `run_mqtt_api_test.py` 66/66 (Sparkplug next to JSON, own port and CA),
+  `run_mqtt_test.py` 34/34.
+- New `run_both_test.py`, 34 checks: both at once to two brokers, values from the Modbus
+  simulator on both sides; JSON broker stopped: Sparkplug stays connected, no JSON
+  message lost; Sparkplug broker stopped: JSON stays connected, then births and the
+  backlog marked historical; worker killed: NDEATH, next `bdSeq`, JSON untouched; no gap
+  in `seq`.
+- `--timing`: 6.0 JSON messages a second (all tags plus 256 registers each) and 3.9
+  Sparkplug ones, nothing lost. Worst scan start 0.17 ms (probe, all loads) and 0.25 ms
+  (real plc-runtime, 2 minutes), 0 missed.
+- Open: the gate as written in §8 (`--gate`: TLS, rebirth every 5 s, brokers dropped every
+  10 s); Ignition, with the quality code for stale; the HMI seen on the panel.

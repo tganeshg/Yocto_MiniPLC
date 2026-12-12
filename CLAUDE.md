@@ -149,6 +149,7 @@ meta-miniplc/tests/mqtt/host/stack.sh DIR                        # plc-firmware 
 meta-miniplc/tests/hmi/build_shot.sh DIR                         # draw HMI tabs into pictures on the PC
 python3 meta-miniplc/tests/mqtt/run_mqtt_api_test.py             # MQTT REST + TLS on the Pi, test broker on the PC
 python3 meta-miniplc/tests/mqtt/run_mqtt_test.py                 # MQTT end to end on the Pi: PLC + Modbus sim -> broker, with faults
+python3 meta-miniplc/tests/mqtt/run_both_test.py                 # JSON + Sparkplug B at once on the Pi, two brokers; --timing / --gate add the jitter test (stops the PLC program for minutes)
 python3 meta-miniplc/tests/tags/run_tags_api_test.py             # tag registry and REST on the Pi
 ```
 
