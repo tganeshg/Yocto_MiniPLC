@@ -134,11 +134,14 @@ if not QUICK:
     check(ssh("stat -c %a /etc/plc/network.json /etc/flexidon/net/wpa_supplicant-wlan0.conf").split() == ["600", "600"], "the files with passwords: root only")
 
 print("== Wi-Fi search")
-if req("GET", "/config/network/status")[1]["wifi"]["state"] == "connected":
-    print("  (connected: the search runs next to the connection)")
+wifi_was = req("GET", "/config/network/status")[1]["wifi"]["state"]
 st, sc = req("GET", "/config/network/scan", timeout=40)
 check(st == 200 and len(sc.get("networks", [])) > 0, f"{len(sc.get('networks', []))} networks in reach", sc)
-check(until(lambda: "state DOWN" in ssh("ip link show wlan0"), 10), "the adapter is off again afterwards")
+if wifi_was == "off":
+    check(until(lambda: "state DOWN" in ssh("ip link show wlan0"), 10), "the adapter is off again afterwards")
+else:
+    check(until(lambda: req("GET", "/config/network/status")[1]["wifi"]["state"] == wifi_was, 20),
+          f"the search ran next to the connection, still {wifi_was}")
 
 print("== DNS order")
 both = ssh("ls /run/dhcpcd/hook-state/resolv.conf/ 2>/dev/null").split()
