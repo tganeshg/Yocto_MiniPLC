@@ -75,8 +75,8 @@ int main(int argc, char **argv)
     put("/etc/hostname", "raspberrypi\n");
     put("/proc/cpuinfo", "processor\t: 0\nSerial\t\t: 0000000012801acf\n");
     CHECK(fxn_load(R, &c) == 1 && c.eth.dhcp && c.wifi == FXN_WIFI_OFF, "nothing saved: Ethernet automatic, Wi-Fi off");
-    CHECK(!strcmp(c.hostname, "raspberrypi") && !strcmp(c.country, "IN") && !strcmp(c.ap_ssid, "FlexiDon-1ACF") && c.ap_channel == 6,
-          "device name kept, country IN, hotspot FlexiDon-1ACF on channel 6");
+    CHECK(!strcmp(c.hostname, "flexidon") && !strcmp(c.country, "IN") && !strcmp(c.ap_ssid, "FlexiDon-1ACF") && c.ap_channel == 6,
+          "device name flexidon (not the board's raspberrypi), country IN, hotspot FlexiDon-1ACF on channel 6");
     put("/etc/mdcu/network.conf", "# old\nmode=static\niface=eth0\naddress=192.168.1.50\nnetmask=255.255.255.0\ngateway=192.168.1.1\ndns1=8.8.8.8\ndns2=\n");
     fxn_load(R, &c);
     CHECK(!c.eth.dhcp && !strcmp(c.eth.address, "192.168.1.50") && !strcmp(c.eth.gateway, "192.168.1.1") && !strcmp(c.eth.dns1, "8.8.8.8"),

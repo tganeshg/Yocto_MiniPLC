@@ -1,5 +1,5 @@
 SUMMARY = "Mini PLC firmware — REST API, tag registry, PLC projects (civetweb)"
-PR = "r20"
+PR = "r21"
 HOMEPAGE = "https://github.com/"
 LICENSE = "MIT"
 LIC_FILES_CHKSUM = "file://${COMMON_LICENSE_DIR}/MIT;md5=0835ade698e0bcf8506ecda2f7b4f302"
@@ -39,6 +39,7 @@ SRC_URI = " \
     file://flexidon_net_cli.c \
     file://flexidon-net-if \
     file://flexidon-network.init \
+    file://dhcpcd.enter-hook \
     file://flexidon_about.c \
     file://flexidon_about.h \
     file://mqtt_config.c \
@@ -73,7 +74,7 @@ RDEPENDS:${PN} += "civetweb json-c libmdcu-pool plc-runtime init-ifupdown dhcpcd
 SYSTEMD_SERVICE:${PN} = "plc-firmware.service"
 SYSTEMD_AUTO_ENABLE = "enable"
 
-FILES:${PN} += "${systemd_system_unitdir}/plc-firmware.service ${nonarch_libdir}/tmpfiles.d/miniplc-plc.conf ${sysconfdir}/init.d/plc-firmware ${sysconfdir}/init.d/flexidon-network ${sbindir}/flexidon-net-if"
+FILES:${PN} += "${systemd_system_unitdir}/plc-firmware.service ${nonarch_libdir}/tmpfiles.d/miniplc-plc.conf ${sysconfdir}/init.d/plc-firmware ${sysconfdir}/init.d/flexidon-network ${sbindir}/flexidon-net-if ${sysconfdir}/dhcpcd.enter-hook"
 
 do_install:append() {
     install -d ${D}${systemd_system_unitdir}
@@ -86,6 +87,8 @@ do_install:append() {
     install -m 0755 ${WORKDIR}/plc-firmware.init ${D}${sysconfdir}/init.d/plc-firmware
 
     install -m 0755 ${WORKDIR}/flexidon-network.init ${D}${sysconfdir}/init.d/flexidon-network
+    # Ethernet's DNS servers before Wi-Fi's in resolv.conf (see the file)
+    install -m 0644 ${WORKDIR}/dhcpcd.enter-hook ${D}${sysconfdir}/dhcpcd.enter-hook
     install -d ${D}${sbindir}
     install -m 0755 ${WORKDIR}/flexidon-net-if ${D}${sbindir}/flexidon-net-if
 }

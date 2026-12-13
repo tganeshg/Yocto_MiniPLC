@@ -60,15 +60,6 @@ int fxn_prefix(const char *netmask)
 
 /* ---- defaults, old file --------------------------------------------------------- */
 
-static void first_line(const char *file, char *out, size_t n)
-{
-    out[0] = '\0';
-    FILE *f = fopen(file, "r");
-    if (!f) return;
-    if (fgets(out, (int)n, f)) out[strcspn(out, "\r\n")] = '\0';
-    fclose(f);
-}
-
 void fxn_defaults(const char *root, fxn_config_t *c)
 {
     char p[256], line[256], serial[32] = "";
@@ -77,9 +68,7 @@ void fxn_defaults(const char *root, fxn_config_t *c)
     c->wifi = FXN_WIFI_OFF;
     copy(c->country, sizeof(c->country), "IN");
     c->ap_channel = 6;
-    path(p, sizeof(p), root, "/etc/hostname");
-    first_line(p, c->hostname, sizeof(c->hostname));
-    if (!c->hostname[0]) copy(c->hostname, sizeof(c->hostname), "flexidon");
+    copy(c->hostname, sizeof(c->hostname), FXN_HOSTNAME);   /* the product's, not the board's */
     path(p, sizeof(p), root, "/proc/cpuinfo");
     FILE *f = fopen(p, "r");
     while (f && fgets(line, sizeof(line), f))

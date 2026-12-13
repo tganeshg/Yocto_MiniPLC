@@ -203,8 +203,13 @@ poller stopped); the HMI tiles still have to be looked at on the touchscreen.
   both up, Ethernet is the default route (metric 1002 against 3003). Display pictures:
   `tests/hmi/hmi_shot` 10 to 15. Jitter test passed: probe all loads, worst start 0.17 ms;
   real plc-runtime 2 minutes with 12 Wi-Fi searches meanwhile, 0.26 ms; 0 missed.
-- Open: with both up, resolv.conf lists Wi-Fi's DNS server first (dhcpcd's order);
-  Ethernet's should come first. Settings for CAN.
+- DNS order (done the same day): every interface has a dhcpcd of its own, so the one of
+  Wi-Fi put Wi-Fi's DNS server first. `/etc/dhcpcd.enter-hook` (net-common, installed by
+  plc-firmware r21) puts Ethernet first; checked on the PC with dhcpcd's own ordering code
+  and on the Pi with both connected.
+- Default device name `flexidon` (`FXN_HOSTNAME`), also the image's (base-files bbappend,
+  `hostname = "flexidon"`), not the board's `raspberrypi`. HMI r31.
+- Open: settings for CAN.
 - On the Pi (copied): firmware r20, HMI r30, web r13, `flexidon-net`, `flexidon-net-if`,
   `flexidon-network` (rc links), `mdcu-network` removed. init-ifupdown r7.fx1 (the default
   interfaces: Ethernet automatic) comes with the next image.

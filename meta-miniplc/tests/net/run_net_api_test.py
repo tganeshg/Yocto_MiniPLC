@@ -5,7 +5,7 @@ the Wi-Fi hotspot on and off, a real Wi-Fi search. About 5 minutes.
 
 Ethernet stays at the same address throughout (fixed = the address it has); the device
 may be unreachable for a few seconds while Ethernet restarts. Everything is put back as
-it was found. A Wi-Fi network is not joined (that needs its password: do it on the page).
+it was found. Do not press Keep on the web page meanwhile: the test waits for undos. A Wi-Fi network is not joined (that needs its password: do it on the page).
 Env: PI_IP (default 10.42.0.252). --quick skips the Ethernet and hotspot parts."""
 import json, os, secrets, subprocess, sys, time, urllib.error, urllib.request
 
@@ -126,12 +126,30 @@ if not QUICK:
     check(req("POST", "/config/network/keep")[0] == 200, "off, kept")
     check(until(lambda: "state DOWN" in ssh("ip link show wlan0") and not ssh("pidof udhcpd wpa_supplicant").strip(), 20),
           "the adapter is off, nothing left running")
+    if start["wifi"]["role"] != "off":                  # as found (the saved password stays)
+        st, r = req("POST", "/config/network", {"wifi": {"role": start["wifi"]["role"]}})
+        check(st == 200 and req("POST", "/config/network/keep")[0] == 200, f"Wi-Fi back to {start['wifi']['role']}, kept", r)
+        if start["wifi"]["role"] == "client":
+            check(until(lambda: req("GET", "/config/network/status")[1]["wifi"]["state"] == "connected", 60), "connected again")
     check(ssh("stat -c %a /etc/plc/network.json /etc/flexidon/net/wpa_supplicant-wlan0.conf").split() == ["600", "600"], "the files with passwords: root only")
 
 print("== Wi-Fi search")
+if req("GET", "/config/network/status")[1]["wifi"]["state"] == "connected":
+    print("  (connected: the search runs next to the connection)")
 st, sc = req("GET", "/config/network/scan", timeout=40)
 check(st == 200 and len(sc.get("networks", [])) > 0, f"{len(sc.get('networks', []))} networks in reach", sc)
 check(until(lambda: "state DOWN" in ssh("ip link show wlan0"), 10), "the adapter is off again afterwards")
+
+print("== DNS order")
+both = ssh("ls /run/dhcpcd/hook-state/resolv.conf/ 2>/dev/null").split()
+if "eth0.dhcp" in both and "wlan0.dhcp" in both:
+    ssh("dhcpcd -n wlan0 >/dev/null 2>&1")            # Wi-Fi's dhcpcd writes resolv.conf last
+    time.sleep(3)
+    first = next((l.split()[1] for l in ssh("cat /etc/resolv.conf").split("\n") if l.startswith("nameserver ")), "")
+    eth = next((l.split()[1] for l in ssh("cat /run/dhcpcd/hook-state/resolv.conf/eth0.dhcp").split("\n") if l.startswith("nameserver ")), "?")
+    check(first == eth, f"Ethernet's DNS server first ({eth}), even when Wi-Fi's DHCP wrote the file", ssh("cat /etc/resolv.conf"))
+else:
+    print("  skip (needs Ethernet and Wi-Fi both automatic and connected)")
 
 print("== the rest")
 st, s = req("GET", "/config/network/status")

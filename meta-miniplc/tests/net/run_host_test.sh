@@ -51,7 +51,7 @@ def save(d):
     old.update(d)
     json.dump(old, open(conf, "w"))
 rc, out, cmds = run("apply")
-check(rc == 0 and cmds == ["hostname raspberrypi", "/usr/sbin/flexidon-net-if restart eth0", "/usr/sbin/flexidon-net-if restart wlan0"], "first apply: everything", cmds)
+check(rc == 0 and cmds == ["hostname flexidon", "/usr/sbin/flexidon-net-if restart eth0", "/usr/sbin/flexidon-net-if restart wlan0"], "first apply: everything", cmds)
 rc, out, cmds = run("apply")
 check(rc == 0 and cmds == [], "nothing changed: nothing restarted", cmds)
 save({"wifi": {"role": "client", "country": "IN", "client": {"ssid": "Plant-WiFi", "password": "secret-pass1", "security": "wpa2"}}})
@@ -134,6 +134,15 @@ print(f"flexidon-net: {'ALL PASS' if not bad else 'FAILED'}")
 sys.exit(1 if bad else 0)
 P
 unset FLEXIDON_ROOT
+
+echo "== DNS order: dhcpcd's own ordering with dhcpcd.enter-hook"
+HOOKS="$(ls "$HERE"/../../../build/tmp/work/*/dhcpcd/*/image/usr/libexec/dhcpcd-run-hooks 2>/dev/null | tail -1)"
+if [ -z "$HOOKS" ]; then echo "  skip (bitbake dhcpcd once)"; else
+    mkdir -p "$W/rc"; touch "$W/rc/eth0.dhcp" "$W/rc/wlan0.dhcp" "$W/rc/wlan0.ra"
+    got="$(sh -c '. "$1"; interface_order="lo wlan0"; . "$2"; list_interfaces "$3"' _ \
+        <(sed -n '/^uniqify()/,/^}/p; /^list_interfaces()/,/^}/p' "$HOOKS") "$N/dhcpcd.enter-hook" "$W/rc")"
+    [ "${got%% *}" = eth0.dhcp ] && echo "  ok   Wi-Fi's dhcpcd lists Ethernet first: $got" || { echo "  FAIL order: $got"; exit 1; }
+fi
 
 echo "== REST: /api/config/network from the real firmware"
 # the sandbox only writes its log folder (/var/log inside): the device's root goes there

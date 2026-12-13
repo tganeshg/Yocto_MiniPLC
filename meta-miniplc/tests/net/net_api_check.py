@@ -33,7 +33,7 @@ else:
     sys.exit("  FAIL the firmware did not answer")
 
 conf = os.path.join(ROOT, "etc/plc/network.json")
-check(st == 200 and g["ethernet"]["mode"] == "dhcp" and g["wifi"]["role"] == "off" and g["wifi"]["hotspot"]["ssid"] == "FlexiDon-1ACF"
+check(st == 200 and g["hostname"] == "flexidon" and g["ethernet"]["mode"] == "dhcp" and g["wifi"]["role"] == "off" and g["wifi"]["hotspot"]["ssid"] == "FlexiDon-1ACF"
       and g["pendingSeconds"] is None and g["confirmSeconds"] == 60, "defaults", g)
 st, e = req("POST", "/config/network", {"ethernet": {"mode": "static", "address": "10.0.0.5", "netmask": "255.255.255.0", "gateway": "10.1.0.1"}})
 check(st == 400 and "not in the network" in e["error"] and not os.path.exists(conf), "a wrong gateway: 400 with a sentence, nothing saved", (st, e))
@@ -58,7 +58,7 @@ check(st == 200 and r["pendingSeconds"] is None and not os.path.exists(os.path.j
 st, r = req("POST", "/config/network", {"hostname": "line-3", "wifi": {"client": {"ssid": "Plant-WiFi", "password": ""}}})
 check(st == 200 and r["hostname"] == "line-3" and json.load(open(conf))["wifi"]["client"]["password"] == "s3cret-Plant!", "an empty password keeps the saved one", r)
 st, r = req("POST", "/config/network/undo")
-check(st == 200 and r["hostname"] == "raspberrypi" and r["pendingSeconds"] is None, "undo: the name is back", r)
+check(st == 200 and r["hostname"] == "flexidon" and r["pendingSeconds"] is None, "undo: the name is back", r)
 
 st, s = req("GET", "/config/network/scan")
 check(st == 200 and [n["ssid"] for n in s["networks"]] == ["Plant-WiFi", "New-WPA3", "Office Guest"], "scan", s)

@@ -1,0 +1,4 @@
+# FlexiDon (net-common, installed by plc-firmware): read by dhcpcd-run-hooks before its
+# hooks. Every interface has a dhcpcd of its own, which knows only its own interface and
+# so lists its DNS servers first in /etc/resolv.conf: Ethernet first, whoever writes.
+interface_order="lo eth0 $interface_order"

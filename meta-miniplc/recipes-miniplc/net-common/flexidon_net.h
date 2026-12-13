@@ -32,6 +32,7 @@ struct json_object;
 #define FXN_OLD_CONF    "/etc/mdcu/network.conf"        /* the display's old file, read once */
 #define FXN_DIR         "/etc/flexidon/net"
 #define FXN_CLI         "/usr/bin/flexidon-net"
+#define FXN_HOSTNAME     "flexidon"     /* default device name, as the image's (base-files bbappend) */
 #define FXN_CONFIRM_SEC 60                              /* web changes: keep within this */
 
 #define FXN_AP_ADDRESS  "192.168.50.1"                  /* hotspot: the device */
@@ -63,8 +64,8 @@ typedef struct {
     int        ap_channel;              /* 1..13 */
 } fxn_config_t;
 
-/* Defaults: Ethernet automatic, Wi-Fi off, country IN, hotspot "FlexiDon-<4 hex>" on
- * channel 6 without a password yet, the current host name. */
+/* Defaults: device name FXN_HOSTNAME, Ethernet automatic, Wi-Fi off, country IN, hotspot
+ * "FlexiDon-<4 hex>" on channel 6 without a password yet. */
 void fxn_defaults(const char *root, fxn_config_t *c);
 
 /* The settings: network.json, else the display's old file, else the defaults.
