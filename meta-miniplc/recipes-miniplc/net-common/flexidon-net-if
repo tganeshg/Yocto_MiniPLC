@@ -1,0 +1,73 @@
+#!/bin/sh
+# flexidon-net-if up|down|restart eth0|wlan0 --- brings one interface up or down as
+# /etc/network/interfaces (Ethernet) and /etc/flexidon/net/wlan0.env (Wi-Fi) say. Run by
+# flexidon-net, which writes those files from /etc/plc/network.json.
+D=/etc/flexidon/net
+act=$1 dev=$2
+
+stop_pid() {        # stop_pid PIDFILE: stop that process and wait for it
+    [ -f "$1" ] || return 0
+    p=$(cat "$1" 2>/dev/null)
+    if [ -n "$p" ] && kill "$p" 2>/dev/null; then
+        n=0
+        while kill -0 "$p" 2>/dev/null && [ $n -lt 30 ]; do sleep 0.1; n=$((n + 1)); done
+    fi
+    rm -f "$1"
+}
+
+# ifdown reads the interfaces file, which already has the new settings, so it does not
+# stop Ethernet's DHCP client: stop it here, first, while the link is up (with the link
+# down dhcpcd ignores the request), and by its pid if it is still there. Left running it
+# puts its address back next to a fixed one.
+eth_down() {
+    dhcpcd -x eth0 >/dev/null 2>&1
+    stop_pid /run/dhcpcd/eth0.pid
+    ifdown eth0 2>/dev/null
+    ip addr flush dev eth0 2>/dev/null
+}
+eth_up()   { ifup eth0; }
+
+wifi_down() {
+    dhcpcd -x wlan0 >/dev/null 2>&1
+    stop_pid /run/udhcpd-wlan0.pid
+    stop_pid /run/wpa_supplicant-wlan0.pid
+    ip addr flush dev wlan0 2>/dev/null
+    ip link set wlan0 down 2>/dev/null
+    return 0
+}
+
+wifi_up() {
+    [ -e /sys/class/net/wlan0 ] || return 0             # no adapter plugged in
+    [ -r $D/wlan0.env ] || return 0
+    . $D/wlan0.env
+    [ "$ROLE" = off ] && { ip link set wlan0 down 2>/dev/null; return 0; }
+    iw reg set "$COUNTRY" 2>/dev/null
+    ip link set wlan0 up || return 1
+    wpa_supplicant -B -i wlan0 -D nl80211,wext -c $D/wpa_supplicant-wlan0.conf -P /run/wpa_supplicant-wlan0.pid || return 1
+    if [ "$ROLE" = hotspot ]; then
+        ip addr add "$ADDRESS/$PREFIX" dev wlan0
+        : > /run/udhcpd-wlan0.leases
+        udhcpd $D/udhcpd-wlan0.conf
+    elif [ "$MODE" = dhcp ]; then
+        if [ "$OWN_DNS" = 1 ]; then dhcpcd -b -C resolv.conf wlan0; else dhcpcd -b wlan0; fi
+    else
+        ip addr add "$ADDRESS/$PREFIX" dev wlan0
+        [ -n "$GATEWAY" ] && ip route add default via "$GATEWAY" dev wlan0 metric 3000
+    fi
+    return 0
+}
+
+case "$dev:$act" in
+    eth0:up)       eth_up ;;
+    eth0:down)     eth_down ;;
+    eth0:restart)  eth_down; eth_up ;;
+    wlan0:up)      wifi_up ;;
+    wlan0:down)    wifi_down ;;
+    wlan0:restart) wifi_down; wifi_up ;;
+    *) echo "usage: flexidon-net-if up|down|restart eth0|wlan0" >&2; exit 2 ;;
+esac
+r=$?
+# fixed Ethernet: our DNS servers, whatever a stopped DHCP client wrote meanwhile
+[ -f "$D/resolv.conf" ] && cp "$D/resolv.conf" /etc/resolv.conf
+logger -t flexidon-net-if "$act $dev: $r" 2>/dev/null
+exit $r

@@ -126,7 +126,7 @@ function ifaceItem(i) {
     ["Gateway", i.gateway || "\u2014"],
   ];
   for (const extra of i.ipv4.slice(1)) rows.push(["Also", `${extra.address}/${extra.prefix}`]);
-  if (i.config) rows.push(["Address from", i.config === "dhcp" ? "DHCP" : i.config === "static" ? "Static" : i.config]);
+  if (i.config) rows.push(["Address", i.config === "dhcp" ? "Automatic" : i.config === "static" ? "Fixed" : i.config === "hotspot" ? "Hotspot" : i.config]);
   rows.push(["MAC", i.mac || "\u2014"]);
   return { name: i.name, type: IFACE_LABEL[i.kind] || i.kind, state, statusText, rows };
 }

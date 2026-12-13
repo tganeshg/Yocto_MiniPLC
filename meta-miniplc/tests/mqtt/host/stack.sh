@@ -6,6 +6,9 @@
 #   stack.sh DIR     builds into DIR, then runs until stopped. REST on 127.0.0.1:5080,
 #                    settings in DIR/etc-plc, logs in DIR/log. If DIR/extra.sh
 #                    exists it runs inside too (tests/hmi/hmi_shot, for example).
+#                    Network settings: flexidon-net in a dry run (the PC's network is never
+#                    touched; commands go to ROOT/run/flexidon-net.log) with the made-up
+#                    Wi-Fi of tests/net/fake_iw.sh, unless FLEXIDON_NET_* are set.
 # Needs bwrap, start-stop-daemon, gcc, openssl and one image build (civetweb source,
 # mosquitto-native), and the json-c cache of run_host_test.sh.
 set -euo pipefail
@@ -28,12 +31,16 @@ fi
 F=(-std=gnu11 -D_GNU_SOURCE -Wall -Wextra -Wno-unused-result -Wno-format-truncation -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=undefined -I"$CACHE/include" -I"$R/libmdcu-pool/files")
 POOL=("$R"/libmdcu-pool/files/mdcu_{pool,tag}.c)
 S="$R/plc-firmware-src"
-gcc "${F[@]}" -I"$S" -I"$CIVET/include" -I"$R/about-common" -I"$R/mqtt-common" -I"$R/modbus-common" -I"$R/dlms-common" -I"$R/plc-runtime/files" \
-    -o "$W/plc_firmware" "$S"/plc_main.c "$S"/api/*.c "$S"/config/*.c "$S"/core/*.c "$R/mqtt-common/mqtt_config.c" "$R/about-common/flexidon_about.c" \
+gcc "${F[@]}" -I"$S" -I"$CIVET/include" -I"$R/about-common" -I"$R/net-common" -I"$R/mqtt-common" -I"$R/modbus-common" -I"$R/dlms-common" -I"$R/plc-runtime/files" \
+    -o "$W/plc_firmware" "$S"/plc_main.c "$S"/api/*.c "$S"/config/*.c "$S"/core/*.c "$R/mqtt-common/mqtt_config.c" "$R/about-common/flexidon_about.c" "$R/net-common/flexidon_net.c" \
     "$R/modbus-common/modbus_config.c" "$R/plc-runtime/files/plc_shm.c" "${POOL[@]}" "$W/civetweb.o" "$CACHE/lib/libjson-c.a" -lpthread -lrt -lm -ldl
 gcc "${F[@]}" -I"$R/mqtt-common" -I"$R/mqtt-publisher/files" -I"$R/driver-common" -I"$MQ/include" -o "$W/mqtt-publisher" \
     "$R"/mqtt-publisher/files/*.c "$R"/mqtt-common/*.c "$R/driver-common/driver_main.c" "${POOL[@]}" "$CACHE/lib/libjson-c.a" \
     -L"$MQ/lib" -lmosquitto -Wl,-rpath,"$MQ/lib" -lssl -lcrypto -lpthread -lrt -lm
+
+gcc "${F[@]}" -I"$R/net-common" -o "$W/flexidon-net" "$R/net-common/flexidon_net_cli.c" "$R/net-common/flexidon_net.c" "$CACHE/lib/libjson-c.a"
+export FLEXIDON_NET_CLI="${FLEXIDON_NET_CLI:-$W/flexidon-net}" FLEXIDON_NET_DRYRUN="${FLEXIDON_NET_DRYRUN-1}"
+export FLEXIDON_NET_IW="${FLEXIDON_NET_IW:-$LAYER/tests/net/fake_iw.sh}"
 
 # The real init scripts; only the program's folder differs.
 for s in mqtt-publisher sparkplug-publisher; do

@@ -20,7 +20,7 @@ if [ ! -f "$D/liblvgl.a" ]; then
     ar rcs "$D/liblvgl.a" "$D"/lv/*.o
 fi
 H="$R/miniplc-hmi/files"
-gcc "${F[@]}" -Wall -I"$H" -I"$R/libmdcu-pool/files" -I"$R/modbus-common" -I"$R/dlms-common" -I"$R/mqtt-common" -I"$R/about-common" -I"$R/plc-runtime/files" -I"$CACHE/include" \
+gcc "${F[@]}" -Wall -I"$H" -I"$R/libmdcu-pool/files" -I"$R/modbus-common" -I"$R/dlms-common" -I"$R/mqtt-common" -I"$R/about-common" -I"$R/net-common" -I"$R/plc-runtime/files" -I"$CACHE/include" \
     -o "$D/hmi_shot" "$HERE/hmi_shot.c" "$H"/{modbus_view,dlms_view,plc_view,plc_ctl,mqtt_view,flexidon_logo}.c \
-    "$R/modbus-common/modbus_config.c" "$R/dlms-common/dlms_config.c" "$R/mqtt-common/mqtt_config.c" "$R/about-common/flexidon_about.c" "$R"/libmdcu-pool/files/mdcu_{pool,tag}.c \
+    "$R/modbus-common/modbus_config.c" "$R/dlms-common/dlms_config.c" "$R/mqtt-common/mqtt_config.c" "$R/about-common/flexidon_about.c" "$R/net-common/flexidon_net.c" "$R"/libmdcu-pool/files/mdcu_{pool,tag}.c \
     "$D/liblvgl.a" "$CACHE/lib/libjson-c.a" -lpthread -lrt -lm

@@ -7,6 +7,7 @@
 #include "rest_plc.h"
 #include "rest_tags.h"
 #include "rest_net.h"
+#include "rest_netcfg.h"
 #include "rest_health.h"
 #include "rest_about.h"
 #include "rest_mqtt.h"
@@ -1907,6 +1908,7 @@ struct mg_context *rest_api_start(DeviceConfig *cfg)
     mg_set_request_handler(ctx, "/api/system/time", handle_system_time, NULL);
     mg_set_request_handler(ctx, "/api/system/update/status", handle_update_status, NULL);
     rest_net_register(ctx);
+    rest_netcfg_register(ctx);
     rest_health_register(ctx);
     rest_about_register(ctx);
     rest_mqtt_register(ctx);

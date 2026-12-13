@@ -1,12 +1,13 @@
 /*
  * GET /api/system/network --- the device's network as it is now: every interface
  * with its link and IPv4 addresses, the default route, the DNS servers and how
- * the address is obtained (DHCP or static, from the HMI's network.conf).
+ * the address is obtained ("dhcp", "static" or "hotspot", from the settings: flexidon_net).
  * Read only; nothing here changes the network.
  */
 #define _GNU_SOURCE
 #include "rest_net.h"
 #include "rest_util.h"
+#include "flexidon_net.h"
 
 #include <civetweb.h>
 #include <json-c/json.h>
@@ -27,7 +28,6 @@
 #define NET_SYS_DIR  "/sys/class/net"
 #define NET_ROUTE    "/proc/net/route"
 #define NET_RESOLV   "/etc/resolv.conf"
-#define NET_CONF     "/etc/mdcu/network.conf"
 #endif
 
 /* First line of a sysfs file; "" if it cannot be read (e.g. carrier while down). */
@@ -84,20 +84,15 @@ static struct json_object *dns_servers(void)
     return arr;
 }
 
-/* mode and iface from the HMI's network.conf; "" if missing. */
-static void net_conf(char *mode, size_t mn, char *iface, size_t in)
+/* How an interface gets its address, from the settings; NULL if not ours. */
+static const char *iface_config(const fxn_config_t *c, const char *ifname)
 {
-    char line[256], k[32], v[64];
-    mode[0] = iface[0] = '\0';
-    FILE *f = fopen(NET_CONF, "r");
-    if (!f) return;
-    while (fgets(line, sizeof(line), f)) {
-        v[0] = '\0';
-        if (line[0] == '#' || sscanf(line, " %31[^= ] = %63s", k, v) < 1) continue;
-        if (!strcmp(k, "mode")) snprintf(mode, mn, "%s", v);
-        else if (!strcmp(k, "iface")) snprintf(iface, in, "%s", v);
+    if (!strcmp(ifname, "eth0")) return c->eth.dhcp ? "dhcp" : "static";
+    if (!strcmp(ifname, "wlan0")) {
+        if (c->wifi == FXN_WIFI_HOTSPOT) return "hotspot";
+        if (c->wifi == FXN_WIFI_CLIENT) return c->wip.dhcp ? "dhcp" : "static";
     }
-    fclose(f);
+    return NULL;
 }
 
 static int handle_network(struct mg_connection *conn, void *cbdata)
@@ -107,9 +102,10 @@ static int handle_network(struct mg_connection *conn, void *cbdata)
     const struct mg_request_info *ri = mg_get_request_info(conn);
     if (strcmp(ri->request_method, "GET") != 0) { rest_reply_error(conn, 405, "GET only"); return 405; }
 
-    char gw[INET_ADDRSTRLEN], gwdev[IFNAMSIZ + 1], mode[16], cfg_if[IFNAMSIZ + 1], host[64] = "";
+    char gw[INET_ADDRSTRLEN], gwdev[IFNAMSIZ + 1], host[64] = "";
     default_route(gw, sizeof(gw), gwdev, sizeof(gwdev));
-    net_conf(mode, sizeof(mode), cfg_if, sizeof(cfg_if));
+    fxn_config_t cfg;
+    fxn_load(fxn_root(), &cfg);
     (void)gethostname(host, sizeof(host) - 1);
 
     struct ifaddrs *ifa = NULL;
@@ -153,7 +149,8 @@ static int handle_network(struct mg_connection *conn, void *cbdata)
         }
         json_object_object_add(o, "ipv4", addrs);
         json_object_object_add(o, "gateway", !strcmp(gwdev, nm) ? json_object_new_string(gw) : NULL);
-        json_object_object_add(o, "config", !strcmp(cfg_if, nm) && mode[0] ? json_object_new_string(mode) : NULL);
+        const char *how = iface_config(&cfg, nm);
+        json_object_object_add(o, "config", how ? json_object_new_string(how) : NULL);
         json_object_array_add(list, o);
     }
     for (int i = 0; i < n; i++) free(names[i]);

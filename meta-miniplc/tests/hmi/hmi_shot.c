@@ -1,6 +1,9 @@
 /* Draws tabs of the real HMI (menu.c) into picture files, no panel needed.
- * hmi_shot OUT_DIR SECONDS TAB...   tab numbers as in MAIN_MENU_ID, e.g. 4 = IoT */
+ * hmi_shot OUT_DIR SECONDS TAB...   tab numbers as in MAIN_MENU_ID, e.g. 4 = IoT;
+ * the network screens (net_view.c): 10 list, 11 Ethernet, 12 Wi-Fi, 13 CAN, 14 device
+ * name, 15 Ethernet with the keyboard open. */
 #include "menu.c"
+#include "net_view.c"   /* its statics, for the keyboard picture */
 
 static uint32_t fb[800 * 480];
 
@@ -25,10 +28,25 @@ int main(int argc, char **argv)
     sleep((unsigned)atoi(argv[2]));
     for (int i = 3; i < argc; i++) {
         int tab = atoi(argv[i]);
-        if (tab < 0 || tab >= mm_count) continue;
-        lv_tabview_set_active(tabview, (uint32_t)tab, LV_ANIM_OFF);
+        if (tab >= 10 && tab <= 15) {
+            lv_tabview_set_active(tabview, mm_settings_id, LV_ANIM_OFF);
+            network_open_cb(NULL);
+            nv_open(NULL, tab == 15 ? NV_ETH : (nv_page_t)(tab - 10));
+            if (tab == 15) {                       /* Fixed, keyboard on the gateway */
+                lv_buttonmatrix_set_button_ctrl(mode_bm, 1, LV_BUTTONMATRIX_CTRL_CHECKED);
+                mode_cb(NULL);
+                kb_show(ip_ta[2]);
+            }
+            for (int k = 0; k < 40; k++) {         /* the worker answers: state, networks */
+                if (k % 10 == 0) nv_update();
+                lv_timer_handler();
+                usleep(50000);
+            }
+        } else if (tab < 0 || tab >= mm_count) continue;
+        else lv_tabview_set_active(tabview, (uint32_t)tab, LV_ANIM_OFF);
         iot_update();
         overview_update();
+        settings_update();
         for (int k = 0; k < 20; k++) { lv_timer_handler(); usleep(20000); }
         char path[512];
         snprintf(path, sizeof(path), "%s/hmi-tab%d.ppm", argv[1], tab);

@@ -148,6 +148,8 @@ meta-miniplc/tests/mqtt/run_host_test.sh                         # MQTT on the P
 meta-miniplc/tests/mqtt/host/stack.sh DIR                        # plc-firmware + both MQTT services on the PC, REST on :5080 (web: VITE_API_TARGET=http://127.0.0.1:5080)
 meta-miniplc/tests/hmi/build_shot.sh DIR                         # draw HMI tabs into pictures on the PC
 meta-miniplc/tests/about/run_host_test.sh                        # About data (versions, parts) and GET /api/system/about on the PC
+meta-miniplc/tests/net/run_host_test.sh                          # network settings on the PC: module, flexidon-net (dry run), REST
+python3 meta-miniplc/tests/net/run_net_api_test.py               # network on the Pi: safe apply, Ethernet fixed and back, hotspot (~5 min)
 python3 meta-miniplc/tests/mqtt/run_mqtt_api_test.py             # MQTT REST + TLS on the Pi, test broker on the PC
 python3 meta-miniplc/tests/mqtt/run_mqtt_test.py                 # MQTT end to end on the Pi: PLC + Modbus sim -> broker, with faults
 python3 meta-miniplc/tests/mqtt/run_both_test.py                 # JSON + Sparkplug B at once on the Pi, two brokers; --timing / --gate add the jitter test (stops the PLC program for minutes)
@@ -197,6 +199,7 @@ Browser (:80) → nginx → /api/*  → plc-firmware (civetweb :5080)
 
 Touchscreen (miniplc-hmi, LVGL, DRM-first display init)
   └─ menu.c tabs: Overview / PLC / Protocols (Modbus) / DLMS / IoT / Settings / About
+       Settings > NETWORK: net_view.c (Ethernet, Wi-Fi, hotspot, CAN shown, device name)
        Modbus, DLMS and PLC are only shown (modbus_view, dlms_view, plc_view); PLC run/stop/reset: plc_ctl
        (config file + pool), never by linking the poller
 
@@ -279,9 +282,12 @@ web `/about/licenses`, `GET /api/system/licenses`) with the GPL source-code offe
 ### Config persistence
 
 Protocol and device config lives in `/etc/plc/` (`modbus_master.json`,
-`dlms_master.json` mode 0600, `mqtt.json` mode 0600 + TLS files in `mqtt/`, `sparkplug.json` mode 0600 + TLS files in `sparkplug/`, `ntp.json`, `tags.json`; PLC: `plc/` with draft, applied program, versions, state). `plc-firmware` validates and writes
+`dlms_master.json` mode 0600, `mqtt.json` mode 0600 + TLS files in `mqtt/`, `sparkplug.json` mode 0600 + TLS files in `sparkplug/`, `ntp.json`, `tags.json`, `network.json` mode 0600; PLC: `plc/` with draft, applied program, versions, state). `plc-firmware` validates and writes
 it via REST, then restarts the consumer: `modbus-poller` for Modbus, `dlms-poller` for
-DLMS, `mqtt-publisher` for MQTT JSON, `sparkplug-publisher` for Sparkplug B (never both), chronyd for NTP (`/etc/chrony.conf` is generated from `ntp.json`). The
+DLMS, `mqtt-publisher` for MQTT JSON, `sparkplug-publisher` for Sparkplug B (never both), chronyd for NTP (`/etc/chrony.conf` is generated from `ntp.json`). Network: `flexidon-net`
+(`net-common/`, shared with the HMI) writes `/etc/network/interfaces`, resolv.conf, hostname
+and `/etc/flexidon/net/` (Wi-Fi) from `network.json` and restarts only what changed; a web
+change is undone after 60 s unless kept (`/api/config/network/keep`). The
 time zone is `/etc/localtime` + `/etc/timezone`. The HMI theme is still in
 `/tmp/theme.txt` (volatile).
 

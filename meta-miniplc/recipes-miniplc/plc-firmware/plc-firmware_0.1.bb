@@ -1,10 +1,10 @@
 SUMMARY = "Mini PLC firmware — REST API, tag registry, PLC projects (civetweb)"
-PR = "r19"
+PR = "r20"
 HOMEPAGE = "https://github.com/"
 LICENSE = "MIT"
 LIC_FILES_CHKSUM = "file://${COMMON_LICENSE_DIR}/MIT;md5=0835ade698e0bcf8506ecda2f7b4f302"
 
-FILESEXTRAPATHS:prepend := "${THISDIR}/../plc-firmware-src:${THISDIR}/files:${THISDIR}/../dlms-common:${THISDIR}/../modbus-common:${THISDIR}/../mqtt-common:${THISDIR}/../plc-runtime/files:${THISDIR}/../about-common:"
+FILESEXTRAPATHS:prepend := "${THISDIR}/../plc-firmware-src:${THISDIR}/files:${THISDIR}/../dlms-common:${THISDIR}/../modbus-common:${THISDIR}/../mqtt-common:${THISDIR}/../plc-runtime/files:${THISDIR}/../about-common:${THISDIR}/../net-common:"
 
 SRC_URI = " \
     file://CMakeLists.txt \
@@ -32,6 +32,13 @@ SRC_URI = " \
     file://api/rest_mqtt.h \
     file://api/rest_about.c \
     file://api/rest_about.h \
+    file://api/rest_netcfg.c \
+    file://api/rest_netcfg.h \
+    file://flexidon_net.c \
+    file://flexidon_net.h \
+    file://flexidon_net_cli.c \
+    file://flexidon-net-if \
+    file://flexidon-network.init \
     file://flexidon_about.c \
     file://flexidon_about.h \
     file://mqtt_config.c \
@@ -57,14 +64,16 @@ COMPATIBLE_MACHINE = "^rpi$"
 INITSCRIPT_PACKAGES = "${PN}"
 INITSCRIPT_NAME:${PN} = "plc-firmware"
 INITSCRIPT_PARAMS:${PN} = "defaults 90 10"
+# flexidon-network (network settings) is registered in pkg_postinst below: update-rc.d.bbclass
+# takes one script per package.
 
 DEPENDS += "civetweb json-c libmdcu-pool "
-RDEPENDS:${PN} += "civetweb json-c libmdcu-pool plc-runtime "
+RDEPENDS:${PN} += "civetweb json-c libmdcu-pool plc-runtime init-ifupdown dhcpcd iproute2 iw wpa-supplicant "
 
 SYSTEMD_SERVICE:${PN} = "plc-firmware.service"
 SYSTEMD_AUTO_ENABLE = "enable"
 
-FILES:${PN} += "${systemd_system_unitdir}/plc-firmware.service ${nonarch_libdir}/tmpfiles.d/miniplc-plc.conf ${sysconfdir}/init.d/plc-firmware"
+FILES:${PN} += "${systemd_system_unitdir}/plc-firmware.service ${nonarch_libdir}/tmpfiles.d/miniplc-plc.conf ${sysconfdir}/init.d/plc-firmware ${sysconfdir}/init.d/flexidon-network ${sbindir}/flexidon-net-if"
 
 do_install:append() {
     install -d ${D}${systemd_system_unitdir}
@@ -75,6 +84,17 @@ do_install:append() {
 
     install -d ${D}${sysconfdir}/init.d
     install -m 0755 ${WORKDIR}/plc-firmware.init ${D}${sysconfdir}/init.d/plc-firmware
+
+    install -m 0755 ${WORKDIR}/flexidon-network.init ${D}${sysconfdir}/init.d/flexidon-network
+    install -d ${D}${sbindir}
+    install -m 0755 ${WORKDIR}/flexidon-net-if ${D}${sbindir}/flexidon-net-if
+}
+
+# after networking (S01), as the display's old mdcu-network was
+pkg_postinst:${PN}:append() {
+    if [ -n "$D" ]; then OPT="-r $D"; else OPT=""; fi
+    update-rc.d $OPT -f flexidon-network remove >/dev/null 2>&1 || true
+    update-rc.d $OPT flexidon-network start 05 2 3 4 5 . stop 95 0 1 6 . >/dev/null 2>&1 || true
 }
 
 # About screens: name and services of this part (classes/flexidon-part.bbclass)

@@ -1,9 +1,6 @@
 /*
- * Settings --- general system settings. First section: Time & NTP.
- *
- * The nav model earmarks Settings for "network / RTC clock, ...". This page is
- * section-based (like Status) so future settings (network, hostname, ...) drop
- * in as more cards.
+ * Settings --- two tabs: Time & NTP (below) and Network (components/network/
+ * NetworkSettings.jsx). ?tab=network opens the second.
  *
  * Time Zone: pick the device's IANA zone (Asia/Kolkata, Europe/Berlin, ...).
  * The device clock itself stays UTC; the zone changes the local time shown on
@@ -19,6 +16,8 @@
  * already live. Wiring the rest live is a data-only swap once Stage C lands.
  */
 import { useEffect, useState } from "react";
+import { useSearchParams } from "react-router-dom";
+import NetworkSettings from "../components/network/NetworkSettings.jsx";
 import { getRegs } from "../api/regs.js";
 import { usePoll } from "../hooks/usePoll.js";
 import {
@@ -372,16 +371,32 @@ export default function Settings() {
   const sysPoll = usePoll(() => getRegs(4, 2), 1000);
   const deviceEpoch = sysEpochSec(sysPoll.data);
   const [tz, setTz] = useState(null);   // device time zone (set by TimeZoneCard)
+  const [params, setParams] = useSearchParams();
+  const tab = params.get("tab") === "network" ? "network" : "time";
+  const tabs = [["time", "Time & NTP", "bi-clock"], ["network", "Network", "bi-wifi"]];
 
   return (
     <>
       <div className="d-flex align-items-center justify-content-between">
         <div>
           <h5 className="mb-1">Settings</h5>
-          <div className="text-secondary small">Time zone, time synchronisation and general device settings.</div>
+          <div className="text-secondary small">Time, time zone and the network.</div>
         </div>
       </div>
 
+      <ul className="nav nav-tabs mt-3">
+        {tabs.map(([id, label, icon]) => (
+          <li className="nav-item" key={id}>
+            <button type="button" className={`nav-link ${tab === id ? "active" : ""}`}
+              onClick={() => setParams(id === "time" ? {} : { tab: id }, { replace: true })}>
+              <i className={`bi ${icon} me-1`} />{label}
+            </button>
+          </li>
+        ))}
+      </ul>
+
+      {tab === "network" && <NetworkSettings />}
+      {tab === "time" && (<>
       <div className="row g-3 mt-1">
         <div className="col-12 col-lg-5">
           <DeviceClockCard epochSec={deviceEpoch} tz={tz} />
@@ -394,6 +409,7 @@ export default function Settings() {
       <div className="mt-3">
         <TimeNtpSection deviceEpoch={deviceEpoch} />
       </div>
+      </>)}
     </>
   );
 }

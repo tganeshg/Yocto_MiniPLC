@@ -1,0 +1,18 @@
+#!/bin/sh
+### BEGIN INIT INFO
+# Provides:          flexidon-network
+# Required-Start:    $local_fs networking
+# Required-Stop:     $local_fs
+# Default-Start:     2 3 4 5
+# Default-Stop:      0 1 6
+# Short-Description: Network settings of FlexiDon iX (Ethernet, Wi-Fi, device name)
+### END INIT INFO
+# Runs after networking: writes the system files from /etc/plc/network.json (an unkept
+# change from the web is undone first) and brings Wi-Fi up.
+case "$1" in
+    start)   echo -n "Starting network settings: "; /usr/bin/flexidon-net boot; echo "done." ;;
+    stop)    /usr/sbin/flexidon-net-if down wlan0 ;;
+    restart|force-reload) /usr/sbin/flexidon-net-if down wlan0; /usr/bin/flexidon-net boot ;;
+    *)       echo "Usage: $0 {start|stop|restart}"; exit 1 ;;
+esac
+exit 0

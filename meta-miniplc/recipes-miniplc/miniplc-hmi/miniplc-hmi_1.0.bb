@@ -1,12 +1,12 @@
 SUMMARY = "MiniPLC LVGL local HMI (framebuffer)"
-PR = "r29"
+PR = "r30"
 LICENSE = "MIT"
 LIC_FILES_CHKSUM = "file://${COMMON_LICENSE_DIR}/MIT;md5=0835ade698e0bcf8506ecda2f7b4f302"
 
 # dlms_config / modbus_config (JSON parsers only) are shared with the pollers.
 # They live in their own dirs so nothing else there (e.g. another
 # CMakeLists.txt) can shadow this recipe's files.
-FILESEXTRAPATHS:prepend := "${THISDIR}/../dlms-common:${THISDIR}/../modbus-common:${THISDIR}/../mqtt-common:${THISDIR}/../about-common:"
+FILESEXTRAPATHS:prepend := "${THISDIR}/../dlms-common:${THISDIR}/../modbus-common:${THISDIR}/../mqtt-common:${THISDIR}/../about-common:${THISDIR}/../net-common:"
 
 SRC_URI = "file://CMakeLists.txt \
            file://main.c \
@@ -15,6 +15,8 @@ SRC_URI = "file://CMakeLists.txt \
            file://flexidon_logo.c \
            file://flexidon_about.c \
            file://flexidon_about.h \
+           file://flexidon_net.c \
+           file://flexidon_net.h \
            file://modbus_view.c \
            file://modbus_view.h \
            file://modbus_config.c \
@@ -30,13 +32,12 @@ SRC_URI = "file://CMakeLists.txt \
            file://dlms_origin.h \
            file://mqtt_view.c \
            file://mqtt_view.h \
+           file://net_view.c \
+           file://net_view.h \
            file://mqtt_config.c \
            file://mqtt_config.h \
            file://miniplc-hmi.service \
            file://miniplc-hmi.init \
-           file://mdcu-net-apply \
-           file://network.conf \
-           file://mdcu-network.init \
            "
 
 S = "${WORKDIR}"
@@ -51,7 +52,8 @@ inherit cmake systemd pkgconfig update-rc.d
 # Gurux/GPL link); the HMI only reads the pool + config, so neither libmodbus nor
 # gurux-dlms here.
 DEPENDS += "lvgl libdrm libmdcu-pool json-c"
-RDEPENDS:${PN} += "libdrm libmdcu-pool json-c init-ifupdown dhcpcd iproute2"
+# network settings are applied by flexidon-net (plc-firmware)
+RDEPENDS:${PN} += "libdrm libmdcu-pool json-c plc-firmware"
 
 # Same workaround the lvgl recipe uses for its own translation units.
 # Must go through OECMAKE_* so Ninja gets the -I on every compile.
@@ -60,21 +62,11 @@ OECMAKE_C_FLAGS:append = " -I${STAGING_INCDIR}/libdrm"
 SYSTEMD_SERVICE:${PN} = "miniplc-hmi.service"
 SYSTEMD_AUTO_ENABLE = "enable"
 
-# Two init scripts in this package; update-rc.d.bbclass only registers one
-# directly, so we register the HMI here and add a postinst for the network
-# helper below.
 INITSCRIPT_PACKAGES = "${PN}"
 INITSCRIPT_NAME:${PN} = "miniplc-hmi"
 INITSCRIPT_PARAMS:${PN} = "defaults 91 09"
 
-FILES:${PN} += "${systemd_system_unitdir}/miniplc-hmi.service \
-                ${sysconfdir}/init.d/miniplc-hmi \
-                ${sysconfdir}/init.d/mdcu-network \
-                ${bindir}/mdcu-net-apply \
-                ${sysconfdir}/mdcu/network.conf \
-               "
-
-CONFFILES:${PN} += "${sysconfdir}/mdcu/network.conf"
+FILES:${PN} += "${systemd_system_unitdir}/miniplc-hmi.service ${sysconfdir}/init.d/miniplc-hmi"
 
 do_install:append() {
     install -d ${D}${systemd_system_unitdir}
@@ -82,28 +74,12 @@ do_install:append() {
 
     install -d ${D}${sysconfdir}/init.d
     install -m 0755 ${WORKDIR}/miniplc-hmi.init    ${D}${sysconfdir}/init.d/miniplc-hmi
-    install -m 0755 ${WORKDIR}/mdcu-network.init   ${D}${sysconfdir}/init.d/mdcu-network
-
-    install -d ${D}${bindir}
-    install -m 0755 ${WORKDIR}/mdcu-net-apply ${D}${bindir}/mdcu-net-apply
-
-    install -d ${D}${sysconfdir}/mdcu
-    install -m 0644 ${WORKDIR}/network.conf ${D}${sysconfdir}/mdcu/network.conf
 }
 
-# Register the mdcu-network init script alongside the HMI one.  Runs early
-# (S 05) so the interface is up before everything else, and stops late.
+# Network settings moved to flexidon-network (plc-firmware): drop the old helper's
+# registration on devices that had it.
 pkg_postinst_ontarget:${PN}:append() {
-    if [ -x /etc/init.d/mdcu-network ] ; then
-        update-rc.d -f mdcu-network remove >/dev/null 2>&1 || true
-        update-rc.d mdcu-network start 05 2 3 4 5 . stop 95 0 1 6 . >/dev/null 2>&1 || true
-    fi
-}
-
-pkg_prerm:${PN}:append() {
-    if [ -x /etc/init.d/mdcu-network ] ; then
-        update-rc.d -f mdcu-network remove >/dev/null 2>&1 || true
-    fi
+    update-rc.d -f mdcu-network remove >/dev/null 2>&1 || true
 }
 
 COMPATIBLE_MACHINE = "^rpi$"

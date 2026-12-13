@@ -22,6 +22,7 @@
 #include <mdcu_regmap.h>
 #include "mqtt_view.h"
 #include "flexidon_about.h"
+#include "net_view.h"
 
 #if LV_USE_STDLIB_MALLOC == LV_STDLIB_BUILTIN && LV_MEM_SIZE < (38ul * 1024ul)
     #error Insufficient memory for lv_demo_widgets. Please set LV_MEM_SIZE to at least 38KB (38ul * 1024ul).
@@ -34,8 +35,6 @@
 #define TAB_BAR_H         50
 
 #define THEME_FILE        "/tmp/theme.txt"
-#define NETCONF_FILE      "/etc/mdcu/network.conf"
-#define NETCONF_APPLY_CMD "/usr/bin/mdcu-net-apply &"
 
 /* Palette colors — runtime-switchable between dark and light themes.
  * Assigned by theme_apply().  Initial values are dark (set in menu_create). */
@@ -148,18 +147,6 @@ static tile_t st_network, st_time, st_display, st_logging, st_update, st_reboot;
 /* About tiles */
 static tile_t ab_product, ab_version, ab_serial, ab_network, ab_support, ab_licenses;
 
-/* Network config modal */
-static lv_obj_t *netcfg_modal      = NULL;
-static lv_obj_t *netcfg_mode_dd    = NULL;   /* DHCP / Static */
-static lv_obj_t *netcfg_iface_ta   = NULL;
-static lv_obj_t *netcfg_ip_ta      = NULL;
-static lv_obj_t *netcfg_mask_ta    = NULL;
-static lv_obj_t *netcfg_gw_ta      = NULL;
-static lv_obj_t *netcfg_dns1_ta    = NULL;
-static lv_obj_t *netcfg_dns2_ta    = NULL;
-static lv_obj_t *netcfg_status_lbl = NULL;
-static lv_obj_t *netcfg_keyboard   = NULL;
-
 static uint32_t last_update_time = 0;
 
 /* RTC scratch */
@@ -200,11 +187,8 @@ static void protocols_update(void);
 static void tabview_event_cb(lv_event_t *e);
 static void theme_toggle_event_cb(lv_event_t *e);
 
-static void netcfg_tile_event_cb(lv_event_t *e);
-static void netcfg_save_event_cb(lv_event_t *e);
-static void netcfg_close_event_cb(lv_event_t *e);
-static void netcfg_ta_event_cb(lv_event_t *e);
-static void netcfg_mode_changed_cb(lv_event_t *e);
+static void network_open_cb(lv_event_t *e);
+static void settings_update(void);
 
 static int read_cpu_temperature_c(float *temp_c);
 
@@ -1074,11 +1058,12 @@ static void settings_create(lv_obj_t *parent)
     lv_obj_set_style_pad_all(parent, 0, 0);
     lv_obj_set_style_bg_color(parent, COL_BG_SCREEN, 0);
 
-    st_network = create_tile(parent, 0, 0, "NETWORK",  "configure", "tap to edit");
-    /* Clickable: open the Network config modal */
+    st_network = create_tile(parent, 0, 0, "NETWORK",  "", "");
+    /* tap: the network screens (net_view.c) */
     lv_obj_add_flag(st_network.root, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_set_style_bg_color(st_network.root, COL_TILE_PRESSED, LV_STATE_PRESSED);
-    lv_obj_add_event_cb(st_network.root, netcfg_tile_event_cb, LV_EVENT_CLICKED, NULL);
+    lv_obj_add_event_cb(st_network.root, network_open_cb, LV_EVENT_CLICKED, NULL);
+    settings_update();
     set_tile_led(&st_network, COL_ACCENT);
 
     st_time    = create_tile(parent, 1, 0, "TIME",     "NTP",    "rtc sync");
@@ -1098,6 +1083,24 @@ static void settings_create(lv_obj_t *parent)
     st_update  = create_tile(parent, 1, 1, "UPDATE", about.version[0] ? about.version : "unknown", "no updates yet");
     st_reboot  = create_tile(parent, 2, 1, "REBOOT",   "Action", "system control");
     set_tile_led(&st_reboot, COL_LED_RED);
+}
+
+/* NETWORK tile: Ethernet's address, and what Wi-Fi does. */
+static void settings_update(void)
+{
+    char v[32], sub[64];
+    if (!st_network.root) return;
+    nv_summary(v, sizeof(v), sub, sizeof(sub));
+    set_tile_value(&st_network, v);
+    set_tile_subtitle(&st_network, sub);
+}
+
+static void network_open_cb(lv_event_t *e)
+{
+    (void)e;
+    nv_theme_t th = { COL_BG_SCREEN, COL_TILE_BG, COL_TILE_BORDER, COL_TILE_PRESSED, COL_ACCENT, COL_TEXT,
+                      COL_TEXT_MUTED, COL_LED_GREEN, COL_LED_YELLOW, COL_LED_RED, font_normal, font_large };
+    nv_open(&th, NV_LIST);
 }
 
 static void theme_rebuild_async_cb(void *arg)
@@ -1742,375 +1745,6 @@ static void dlms_update(void)
                  (data.error_count < 10 ? COL_LED_YELLOW : COL_LED_RED));
 }
 
-/*****************************
- *  NETWORK CONFIG MODAL
- *  (Settings tile NETWORK -> tap)
- *
- *  Reads/writes /etc/mdcu/network.conf (key=value), then triggers
- *  /usr/bin/mdcu-net-apply to regenerate /etc/network/interfaces and
- *  restart the configured interface.
- *****************************/
-
-typedef struct {
-    char mode[16];       /* "dhcp" or "static" */
-    char iface[32];
-    char address[64];
-    char netmask[64];
-    char gateway[64];
-    char dns1[64];
-    char dns2[64];
-} netcfg_t;
-
-/* Trim leading/trailing whitespace + newline IN PLACE.  Returns s. */
-static char *netcfg_trim(char *s)
-{
-    if (!s) return s;
-    char *p = s;
-    while (*p == ' ' || *p == '\t') p++;
-    if (p != s) memmove(s, p, strlen(p) + 1);
-    size_t n = strlen(s);
-    while (n > 0 && (s[n - 1] == '\n' || s[n - 1] == '\r' ||
-                     s[n - 1] == ' '  || s[n - 1] == '\t')) {
-        s[--n] = 0;
-    }
-    return s;
-}
-
-/* Restrict to chars allowed in /etc/mdcu/network.conf values.
- * The on-device apply script also sanitizes, this is a defence-in-depth. */
-static void netcfg_sanitize(char *s)
-{
-    if (!s) return;
-    char *w = s;
-    for (char *r = s; *r; r++) {
-        unsigned char c = (unsigned char)*r;
-        if ((c >= '0' && c <= '9') ||
-            (c >= 'a' && c <= 'z') ||
-            (c >= 'A' && c <= 'Z') ||
-             c == '.' || c == '-' || c == '_') {
-            *w++ = (char)c;
-        }
-    }
-    *w = 0;
-}
-
-static void netcfg_defaults(netcfg_t *c)
-{
-    memset(c, 0, sizeof(*c));
-    snprintf(c->mode,  sizeof(c->mode),  "dhcp");
-    snprintf(c->iface, sizeof(c->iface), "eth0");
-}
-
-static int netcfg_load(netcfg_t *c)
-{
-    netcfg_defaults(c);
-    FILE *f = fopen(NETCONF_FILE, "r");
-    if (!f) return -1;
-    char line[256];
-    while (fgets(line, sizeof(line), f)) {
-        char *eq = strchr(line, '=');
-        if (!eq) continue;
-        *eq = 0;
-        char *key = netcfg_trim(line);
-        char *val = netcfg_trim(eq + 1);
-        if (!*key || *key == '#') continue;
-        if      (!strcmp(key, "mode"))    snprintf(c->mode,    sizeof(c->mode),    "%s", val);
-        else if (!strcmp(key, "iface"))   snprintf(c->iface,   sizeof(c->iface),   "%s", val);
-        else if (!strcmp(key, "address")) snprintf(c->address, sizeof(c->address), "%s", val);
-        else if (!strcmp(key, "netmask")) snprintf(c->netmask, sizeof(c->netmask), "%s", val);
-        else if (!strcmp(key, "gateway")) snprintf(c->gateway, sizeof(c->gateway), "%s", val);
-        else if (!strcmp(key, "dns1"))    snprintf(c->dns1,    sizeof(c->dns1),    "%s", val);
-        else if (!strcmp(key, "dns2"))    snprintf(c->dns2,    sizeof(c->dns2),    "%s", val);
-    }
-    fclose(f);
-    return 0;
-}
-
-static int netcfg_save(const netcfg_t *c)
-{
-    /* Ensure /etc/mdcu exists (created by recipe, but safe to make sure) */
-    int _mkrc = system("mkdir -p /etc/mdcu");
-    (void)_mkrc;
-
-    /* Atomic-ish write: tmp + rename */
-    const char *tmp = NETCONF_FILE ".tmp";
-    FILE *f = fopen(tmp, "w");
-    if (!f) return -1;
-    fprintf(f, "# Managed by MiniHMI Settings -> NETWORK.\n");
-    fprintf(f, "# Run /usr/bin/mdcu-net-apply to (re)apply.\n");
-    fprintf(f, "mode=%s\n",    c->mode[0]    ? c->mode    : "dhcp");
-    fprintf(f, "iface=%s\n",   c->iface[0]   ? c->iface   : "eth0");
-    fprintf(f, "address=%s\n", c->address);
-    fprintf(f, "netmask=%s\n", c->netmask);
-    fprintf(f, "gateway=%s\n", c->gateway);
-    fprintf(f, "dns1=%s\n",    c->dns1);
-    fprintf(f, "dns2=%s\n",    c->dns2);
-    fflush(f);
-    fclose(f);
-    if (rename(tmp, NETCONF_FILE) != 0) {
-        unlink(tmp);
-        return -1;
-    }
-    return 0;
-}
-
-/* Show/hide the static-only fields based on the mode dropdown. */
-static void netcfg_apply_mode_visibility(bool is_static)
-{
-    lv_obj_t *fields[] = {
-        netcfg_ip_ta, netcfg_mask_ta, netcfg_gw_ta,
-        netcfg_dns1_ta, netcfg_dns2_ta,
-    };
-    for (size_t i = 0; i < sizeof(fields)/sizeof(fields[0]); i++) {
-        if (!fields[i]) continue;
-        if (is_static) lv_obj_clear_flag(fields[i], LV_OBJ_FLAG_HIDDEN);
-        else           lv_obj_add_flag  (fields[i], LV_OBJ_FLAG_HIDDEN);
-    }
-}
-
-static void netcfg_mode_changed_cb(lv_event_t *e)
-{
-    (void)e;
-    if (!netcfg_mode_dd) return;
-    uint32_t idx = lv_dropdown_get_selected(netcfg_mode_dd);
-    netcfg_apply_mode_visibility(idx == 1);   /* 0=DHCP, 1=Static */
-}
-
-static void netcfg_tile_event_cb(lv_event_t *e)
-{
-    if (lv_event_get_code(e) != LV_EVENT_CLICKED) return;
-    if (netcfg_modal != NULL) return;          /* already open */
-
-    netcfg_t cfg;
-    netcfg_load(&cfg);
-
-    netcfg_modal = lv_win_create(lv_screen_active());
-    lv_obj_set_size(netcfg_modal, LV_HOR_RES - 40, LV_VER_RES - 100);
-    lv_obj_align(netcfg_modal, LV_ALIGN_TOP_MID, 0, 60);
-
-    lv_obj_t *header = lv_win_get_header(netcfg_modal);
-    lv_obj_t *title  = lv_label_create(header);
-    lv_label_set_text(title, "Network Configuration");
-
-    lv_obj_t *content = lv_win_get_content(netcfg_modal);
-    lv_obj_set_scrollbar_mode(content, LV_SCROLLBAR_MODE_AUTO);
-    lv_obj_set_style_min_height(content, LV_VER_RES - 200, 0);
-
-    lv_obj_t *lbl;
-
-    /* Mode dropdown */
-    lbl = lv_label_create(content); lv_label_set_text(lbl, "Mode:");
-    lv_obj_align(lbl, LV_ALIGN_TOP_LEFT, 10, 10);
-    netcfg_mode_dd = lv_dropdown_create(content);
-    lv_dropdown_set_options_static(netcfg_mode_dd, "DHCP\nStatic");
-    lv_obj_set_width(netcfg_mode_dd, 200);
-    lv_obj_align(netcfg_mode_dd, LV_ALIGN_TOP_LEFT, 100, 5);
-    lv_dropdown_set_selected(netcfg_mode_dd, (strcmp(cfg.mode, "static") == 0) ? 1 : 0);
-    lv_obj_add_event_cb(netcfg_mode_dd, netcfg_mode_changed_cb, LV_EVENT_VALUE_CHANGED, NULL);
-
-    /* Interface */
-    lbl = lv_label_create(content); lv_label_set_text(lbl, "Interface:");
-    lv_obj_align(lbl, LV_ALIGN_TOP_LEFT, 10, 55);
-    netcfg_iface_ta = lv_textarea_create(content);
-    lv_textarea_set_one_line(netcfg_iface_ta, true);
-    lv_textarea_set_text(netcfg_iface_ta, cfg.iface);
-    lv_textarea_set_accepted_chars(netcfg_iface_ta, "abcdefghijklmnopqrstuvwxyz0123456789");
-    lv_obj_set_width(netcfg_iface_ta, LV_HOR_RES - 160);
-    lv_obj_align(netcfg_iface_ta, LV_ALIGN_TOP_LEFT, 100, 50);
-    lv_obj_add_event_cb(netcfg_iface_ta, netcfg_ta_event_cb, LV_EVENT_FOCUSED,   NULL);
-    lv_obj_add_event_cb(netcfg_iface_ta, netcfg_ta_event_cb, LV_EVENT_DEFOCUSED, NULL);
-
-    /* Helper to build the four "IP-like" rows */
-    static const char *ip_chars = "0123456789.";
-
-    /* IP Address */
-    lbl = lv_label_create(content); lv_label_set_text(lbl, "IP Address:");
-    lv_obj_align(lbl, LV_ALIGN_TOP_LEFT, 10, 100);
-    netcfg_ip_ta = lv_textarea_create(content);
-    lv_textarea_set_one_line(netcfg_ip_ta, true);
-    lv_textarea_set_accepted_chars(netcfg_ip_ta, ip_chars);
-    lv_textarea_set_text(netcfg_ip_ta, cfg.address);
-    lv_obj_set_width(netcfg_ip_ta, LV_HOR_RES - 160);
-    lv_obj_align(netcfg_ip_ta, LV_ALIGN_TOP_LEFT, 100, 95);
-    lv_obj_add_event_cb(netcfg_ip_ta, netcfg_ta_event_cb, LV_EVENT_FOCUSED,   NULL);
-    lv_obj_add_event_cb(netcfg_ip_ta, netcfg_ta_event_cb, LV_EVENT_DEFOCUSED, NULL);
-
-    /* Netmask */
-    lbl = lv_label_create(content); lv_label_set_text(lbl, "Netmask:");
-    lv_obj_align(lbl, LV_ALIGN_TOP_LEFT, 10, 145);
-    netcfg_mask_ta = lv_textarea_create(content);
-    lv_textarea_set_one_line(netcfg_mask_ta, true);
-    lv_textarea_set_accepted_chars(netcfg_mask_ta, ip_chars);
-    lv_textarea_set_text(netcfg_mask_ta, cfg.netmask);
-    lv_obj_set_width(netcfg_mask_ta, LV_HOR_RES - 160);
-    lv_obj_align(netcfg_mask_ta, LV_ALIGN_TOP_LEFT, 100, 140);
-    lv_obj_add_event_cb(netcfg_mask_ta, netcfg_ta_event_cb, LV_EVENT_FOCUSED,   NULL);
-    lv_obj_add_event_cb(netcfg_mask_ta, netcfg_ta_event_cb, LV_EVENT_DEFOCUSED, NULL);
-
-    /* Gateway */
-    lbl = lv_label_create(content); lv_label_set_text(lbl, "Gateway:");
-    lv_obj_align(lbl, LV_ALIGN_TOP_LEFT, 10, 190);
-    netcfg_gw_ta = lv_textarea_create(content);
-    lv_textarea_set_one_line(netcfg_gw_ta, true);
-    lv_textarea_set_accepted_chars(netcfg_gw_ta, ip_chars);
-    lv_textarea_set_text(netcfg_gw_ta, cfg.gateway);
-    lv_obj_set_width(netcfg_gw_ta, LV_HOR_RES - 160);
-    lv_obj_align(netcfg_gw_ta, LV_ALIGN_TOP_LEFT, 100, 185);
-    lv_obj_add_event_cb(netcfg_gw_ta, netcfg_ta_event_cb, LV_EVENT_FOCUSED,   NULL);
-    lv_obj_add_event_cb(netcfg_gw_ta, netcfg_ta_event_cb, LV_EVENT_DEFOCUSED, NULL);
-
-    /* DNS 1 */
-    lbl = lv_label_create(content); lv_label_set_text(lbl, "DNS 1:");
-    lv_obj_align(lbl, LV_ALIGN_TOP_LEFT, 10, 235);
-    netcfg_dns1_ta = lv_textarea_create(content);
-    lv_textarea_set_one_line(netcfg_dns1_ta, true);
-    lv_textarea_set_accepted_chars(netcfg_dns1_ta, ip_chars);
-    lv_textarea_set_text(netcfg_dns1_ta, cfg.dns1);
-    lv_obj_set_width(netcfg_dns1_ta, LV_HOR_RES - 160);
-    lv_obj_align(netcfg_dns1_ta, LV_ALIGN_TOP_LEFT, 100, 230);
-    lv_obj_add_event_cb(netcfg_dns1_ta, netcfg_ta_event_cb, LV_EVENT_FOCUSED,   NULL);
-    lv_obj_add_event_cb(netcfg_dns1_ta, netcfg_ta_event_cb, LV_EVENT_DEFOCUSED, NULL);
-
-    /* DNS 2 */
-    lbl = lv_label_create(content); lv_label_set_text(lbl, "DNS 2:");
-    lv_obj_align(lbl, LV_ALIGN_TOP_LEFT, 10, 280);
-    netcfg_dns2_ta = lv_textarea_create(content);
-    lv_textarea_set_one_line(netcfg_dns2_ta, true);
-    lv_textarea_set_accepted_chars(netcfg_dns2_ta, ip_chars);
-    lv_textarea_set_text(netcfg_dns2_ta, cfg.dns2);
-    lv_obj_set_width(netcfg_dns2_ta, LV_HOR_RES - 160);
-    lv_obj_align(netcfg_dns2_ta, LV_ALIGN_TOP_LEFT, 100, 275);
-    lv_obj_add_event_cb(netcfg_dns2_ta, netcfg_ta_event_cb, LV_EVENT_FOCUSED,   NULL);
-    lv_obj_add_event_cb(netcfg_dns2_ta, netcfg_ta_event_cb, LV_EVENT_DEFOCUSED, NULL);
-
-    /* Status line (filled in after Save) */
-    netcfg_status_lbl = lv_label_create(content);
-    lv_label_set_text(netcfg_status_lbl, "");
-    lv_obj_set_style_text_color(netcfg_status_lbl, COL_TEXT_MUTED, 0);
-    lv_obj_align(netcfg_status_lbl, LV_ALIGN_TOP_LEFT, 10, 325);
-
-    /* Save/Close */
-    lv_obj_t *btn_cont = lv_obj_create(content);
-    lv_obj_set_size(btn_cont, LV_HOR_RES - 80, 50);
-    lv_obj_align(btn_cont, LV_ALIGN_TOP_LEFT, 10, 360);
-    lv_obj_set_layout(btn_cont, LV_LAYOUT_FLEX);
-    lv_obj_set_flex_flow(btn_cont, LV_FLEX_FLOW_ROW);
-    lv_obj_set_flex_align(btn_cont, LV_FLEX_ALIGN_END,
-                          LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-
-    lv_obj_t *save_btn = lv_button_create(btn_cont);
-    lv_obj_set_size(save_btn, 130, 36);
-    lv_obj_t *save_lbl = lv_label_create(save_btn);
-    lv_label_set_text(save_lbl, "Save & Apply");
-    lv_obj_center(save_lbl);
-    lv_obj_add_event_cb(save_btn, netcfg_save_event_cb, LV_EVENT_CLICKED, NULL);
-
-    lv_obj_t *close_btn = lv_button_create(btn_cont);
-    lv_obj_set_size(close_btn, 100, 36);
-    lv_obj_t *close_lbl = lv_label_create(close_btn);
-    lv_label_set_text(close_lbl, "Close");
-    lv_obj_center(close_lbl);
-    lv_obj_add_event_cb(close_btn, netcfg_close_event_cb, LV_EVENT_CLICKED, NULL);
-
-    /* Keyboard for text fields */
-    netcfg_keyboard = lv_keyboard_create(lv_screen_active());
-    lv_obj_set_size(netcfg_keyboard, LV_HOR_RES, LV_VER_RES / 2);
-    lv_obj_align(netcfg_keyboard, LV_ALIGN_BOTTOM_MID, 0, 0);
-    lv_obj_add_flag(netcfg_keyboard, LV_OBJ_FLAG_HIDDEN);
-
-    /* Apply initial visibility based on the loaded mode */
-    netcfg_apply_mode_visibility(strcmp(cfg.mode, "static") == 0);
-}
-
-static void netcfg_save_event_cb(lv_event_t *e)
-{
-    if (lv_event_get_code(e) != LV_EVENT_CLICKED) return;
-    if (!netcfg_mode_dd || !netcfg_iface_ta) return;
-
-    netcfg_t cfg;
-    netcfg_defaults(&cfg);
-
-    uint32_t mode_idx = lv_dropdown_get_selected(netcfg_mode_dd);
-    snprintf(cfg.mode, sizeof(cfg.mode), "%s", mode_idx == 1 ? "static" : "dhcp");
-
-    const char *s;
-    s = lv_textarea_get_text(netcfg_iface_ta); if (s) snprintf(cfg.iface,   sizeof(cfg.iface),   "%s", s);
-
-    if (mode_idx == 1) {
-        s = lv_textarea_get_text(netcfg_ip_ta);   if (s) snprintf(cfg.address, sizeof(cfg.address), "%s", s);
-        s = lv_textarea_get_text(netcfg_mask_ta); if (s) snprintf(cfg.netmask, sizeof(cfg.netmask), "%s", s);
-        s = lv_textarea_get_text(netcfg_gw_ta);   if (s) snprintf(cfg.gateway, sizeof(cfg.gateway), "%s", s);
-        s = lv_textarea_get_text(netcfg_dns1_ta); if (s) snprintf(cfg.dns1,    sizeof(cfg.dns1),    "%s", s);
-        s = lv_textarea_get_text(netcfg_dns2_ta); if (s) snprintf(cfg.dns2,    sizeof(cfg.dns2),    "%s", s);
-    }
-
-    /* Sanitize all string fields (apply script also sanitizes; this just
-     * prevents writing junk into the conf file). */
-    netcfg_sanitize(cfg.iface);
-    netcfg_sanitize(cfg.address);
-    netcfg_sanitize(cfg.netmask);
-    netcfg_sanitize(cfg.gateway);
-    netcfg_sanitize(cfg.dns1);
-    netcfg_sanitize(cfg.dns2);
-    if (!cfg.iface[0]) snprintf(cfg.iface, sizeof(cfg.iface), "eth0");
-
-    fprintf(stderr, "[NETCFG] save: mode=%s iface=%s ip=%s mask=%s gw=%s dns1=%s dns2=%s\n",
-            cfg.mode, cfg.iface, cfg.address, cfg.netmask, cfg.gateway, cfg.dns1, cfg.dns2);
-
-    int rc = netcfg_save(&cfg);
-    if (rc != 0) {
-        if (netcfg_status_lbl) {
-            lv_label_set_text(netcfg_status_lbl, "Failed to write /etc/mdcu/network.conf");
-            lv_obj_set_style_text_color(netcfg_status_lbl, COL_LED_RED, 0);
-        }
-        return;
-    }
-
-    /* Kick off apply in the background — restarting the interface from a
-     * blocking system() call here would freeze the HMI for a couple of
-     * seconds.  The init script also runs this on every boot. */
-    int sysrc = system(NETCONF_APPLY_CMD);
-    (void)sysrc;
-
-    if (netcfg_status_lbl) {
-        lv_label_set_text(netcfg_status_lbl, "Saved. Applying...");
-        lv_obj_set_style_text_color(netcfg_status_lbl, COL_LED_GREEN, 0);
-    }
-
-    /* Close after a tiny delay so the user sees the status flash */
-    if (netcfg_keyboard) { lv_obj_del(netcfg_keyboard); netcfg_keyboard = NULL; }
-    if (netcfg_modal)    { lv_obj_del(netcfg_modal);    netcfg_modal    = NULL;
-                           netcfg_status_lbl = NULL; }
-}
-
-static void netcfg_close_event_cb(lv_event_t *e)
-{
-    if (lv_event_get_code(e) != LV_EVENT_CLICKED) return;
-    if (netcfg_keyboard) { lv_obj_del(netcfg_keyboard); netcfg_keyboard = NULL; }
-    if (netcfg_modal)    { lv_obj_del(netcfg_modal);    netcfg_modal    = NULL;
-                           netcfg_status_lbl = NULL; }
-}
-
-static void netcfg_ta_event_cb(lv_event_t *e)
-{
-    lv_event_code_t code = lv_event_get_code(e);
-    lv_obj_t *ta = lv_event_get_target(e);
-    if (!netcfg_keyboard) return;
-
-    if (code == LV_EVENT_FOCUSED) {
-        lv_keyboard_set_textarea(netcfg_keyboard, ta);
-        if (ta == netcfg_ip_ta || ta == netcfg_mask_ta || ta == netcfg_gw_ta ||
-            ta == netcfg_dns1_ta || ta == netcfg_dns2_ta) {
-            lv_keyboard_set_mode(netcfg_keyboard, LV_KEYBOARD_MODE_NUMBER);
-        } else {
-            lv_keyboard_set_mode(netcfg_keyboard, LV_KEYBOARD_MODE_TEXT_LOWER);
-        }
-        lv_obj_clear_flag(netcfg_keyboard, LV_OBJ_FLAG_HIDDEN);
-    } else if (code == LV_EVENT_DEFOCUSED) {
-        lv_obj_add_flag(netcfg_keyboard, LV_OBJ_FLAG_HIDDEN);
-    }
-}
-
 /* ********************
  *   GLOBAL FUNCTIONS
  ********************/
@@ -2157,8 +1791,10 @@ void menu_loop(void)
                 case mm_dlms_id:      dlms_update();      break;
                 case mm_iot_id:       iot_update();       break;
                 case mm_about_id:     about_update();     break;
+                case mm_settings_id:  settings_update();  break;
                 default: break;
             }
+            nv_update();                      /* the network screens, while open */
             last_update_time = now;
         }
 
@@ -2244,10 +1880,8 @@ static void ui_build(void)
 
 static void ui_rebuild(void)
 {
-    /* Drop any open modal/keyboard references — they got deleted with the screen */
-    netcfg_modal        = NULL;
-    netcfg_keyboard     = NULL;
-    netcfg_status_lbl   = NULL;
+    /* Drop references to what got deleted with the screen (the network screens are
+     * on the top layer and stay) */
     rtc_date_lbl        = NULL;
     ov_dev_vals         = NULL;
     ov_net_vals         = NULL;

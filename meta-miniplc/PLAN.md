@@ -165,6 +165,51 @@ poller stopped); the HMI tiles still have to be looked at on the touchscreen.
 
 ---
 
+## Network settings (2026-12-13, web and display)
+
+- Web **Settings** has two tabs: **Time & NTP** (as before) and **Network**: Ethernet
+  (Automatic (DHCP) or Fixed: address, mask, gateway, two DNS servers; link and speed),
+  Wi-Fi (Off, Join a network: search list, hidden networks, WPA2 or open, Automatic or
+  Fixed; Hotspot: the device is the access point at 192.168.50.1/24 and hands out
+  .10 to .100, channel 1 to 13), the country (channels and power), CAN (shown only:
+  "no CAN board found"; bit rate and CAN board later), the device name.
+- **Safe apply on the web:** a change is applied at once and undone by the device after
+  60 s unless Keep is pressed (banner on every page with the countdown, Keep and Undo; a
+  link to the new address when the page loses the device). A restart with a change
+  waiting undoes it too. The display applies at once (it cannot lose the device) and can
+  keep or undo a change waiting from the web.
+- **Display:** the Settings NETWORK tile (Ethernet's address, what Wi-Fi does) opens a list
+  (Ethernet, Wi-Fi, CAN, device name) and an editor for each with the on-screen keyboard
+  (`miniplc-hmi/files/net_view.c`); searching, applying and the Wi-Fi state run
+  `flexidon-net` in a thread of their own.
+- **One module for both:** `recipes-miniplc/net-common/`: `flexidon_net.c` (settings
+  `/etc/plc/network.json` mode 0600, checks with sentences for the user, the system files:
+  `/etc/network/interfaces`, `/etc/resolv.conf` when Ethernet is fixed, `/etc/hostname`,
+  `/etc/hosts`, `/etc/flexidon/net/` for Wi-Fi), `flexidon-net` (apply, apply --confirm,
+  keep, undo, boot, scan, status; restarts only what changed), `flexidon-net-if` (one
+  interface up or down), init script `flexidon-network` (S05, replaces `mdcu-network`).
+  REST: `GET/POST /api/config/network`, `POST .../keep`, `.../undo`, `GET .../scan`,
+  `.../status` (`plc-firmware` `api/rest_netcfg.c`). Passwords never come back.
+  Hotspot with what is in the image: wpa_supplicant in AP mode and BusyBox udhcpd.
+  The display's old `/etc/mdcu/network.conf` is read once if there is no network.json.
+- Found on the Pi: `ifdown` reads the new interfaces file, so it does not stop Ethernet's
+  DHCP client; dhcpcd also ignores a stop with the link down. `flexidon-net-if` stops it
+  first; it also puts the fixed DNS servers back after a DHCP client rewrote resolv.conf.
+- Tests: `tests/net/run_host_test.sh` (PC) 52 + 21 + 16 checks; on the Pi
+  `tests/net/run_net_api_test.py` 35/35 (device name kept, undone, undone by itself after
+  59 s; Ethernet fixed at the same address and automatic again by itself; hotspot on and
+  off; a real Wi-Fi search, 10 networks). Joining a WPA2 network: done by hand on the Pi
+  (connected, address from DHCP; Wi-Fi off not kept was undone and it reconnected). With
+  both up, Ethernet is the default route (metric 1002 against 3003). Display pictures:
+  `tests/hmi/hmi_shot` 10 to 15. Jitter test passed: probe all loads, worst start 0.17 ms;
+  real plc-runtime 2 minutes with 12 Wi-Fi searches meanwhile, 0.26 ms; 0 missed.
+- Open: with both up, resolv.conf lists Wi-Fi's DNS server first (dhcpcd's order);
+  Ethernet's should come first. Settings for CAN.
+- On the Pi (copied): firmware r20, HMI r30, web r13, `flexidon-net`, `flexidon-net-if`,
+  `flexidon-network` (rc links), `mdcu-network` removed. init-ifupdown r7.fx1 (the default
+  interfaces: Ethernet automatic) comes with the next image.
+
+
 ## MQTT phase (Docs/design/03-mqtt.md) ✅ DONE & VERIFIED ON THE PI (2026-12-11)
 
 Steps 0-9 built and tested; details per step in the design, §13.

@@ -24,7 +24,9 @@ add_executable(plc_firmware
     api/rest_health.c
     api/rest_mqtt.c
     api/rest_about.c
+    api/rest_netcfg.c
     flexidon_about.c
+    flexidon_net.c
     mqtt_config.c
     plc_shm.c
     config/device_config.c
@@ -55,5 +57,11 @@ target_link_directories(plc_firmware PRIVATE
     ${MDCU_POOL_LIBRARY_DIRS}
 )
 
+# flexidon-net: applies the network settings (net-common), run by the firmware and the HMI
+add_executable(flexidon-net flexidon_net_cli.c flexidon_net.c)
+target_include_directories(flexidon-net PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${JSONC_INCLUDE_DIRS})
+target_compile_options(flexidon-net PRIVATE -Wall -Wextra)
+target_link_libraries(flexidon-net PRIVATE ${JSONC_LIBRARIES})
+
 include(GNUInstallDirs)
-install(TARGETS plc_firmware RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+install(TARGETS plc_firmware flexidon-net RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
