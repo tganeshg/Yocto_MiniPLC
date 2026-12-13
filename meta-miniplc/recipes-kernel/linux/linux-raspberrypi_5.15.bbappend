@@ -13,6 +13,9 @@ SRC_URI:append = "${@bb.utils.contains('MINIPLC_RT', '1', ' \
     https://cdn.kernel.org/pub/linux/kernel/projects/rt/5.15/older/patch-${MINIPLC_RT_PATCH}.patch.xz;name=rt \
     file://0001-usb-dwc_otg-keep-the-FIQ-usable-on-PREEMPT_RT.patch \
     file://0002-dmaengine-do-not-spin-in-dma_sync_wait-on-PREEMPT_RT.patch \
+    file://0003-iio-dht11-request-the-interrupt-once-not-threaded.patch \
+    file://0004-iio-dht11-read-the-tenths-newer-DHT11-sensors-send.patch \
+    file://0005-iio-dht11-read-from-the-falling-edges-when-an-edge-was-lost.patch \
     file://preempt-rt.cfg', '', d)}"
 SRC_URI[rt.sha256sum] = "abced24190e8ecc8289aa68bf002e52aecef1f5ef500e870961c71d518592da0"
 

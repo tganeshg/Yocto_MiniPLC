@@ -63,6 +63,13 @@ static const tag_sys_t k_plc[] = {
     { MDCU_SYS_SPB_DROPPED,     "mqtt.spb_dropped", "Sparkplug dropped", MDCU_TT_U32, 1.0, "",  "Sparkplug DATA lost because the buffer was full" },
 };
 const size_t tag_registry_sys_count = sizeof(tag_registry_sys) / sizeof(tag_registry_sys[0]);
+/* Written by sensor-reader: a DHT11 read every 2 s, often missing reads; it turns the
+ * tags bad after about 30 s without a good one, so stale comes after that. */
+static const tag_sys_t k_sensor[] = {
+    { MDCU_IO_TEMP1, "io.temp1", "Temperature 1", MDCU_TT_I16, 0.1, "\u00b0C", "DHT11 sensor on the board" },
+    { MDCU_IO_RH1,   "io.rh1",   "Humidity 1",    MDCU_TT_U16, 0.1, "%RH", "DHT11 sensor on the board" },
+};
+#define SENSOR_STALE_MS 45000U
 
 typedef struct {
     mdcu_tag_desc_t d;
@@ -469,6 +476,18 @@ static int rebuild_locked(void)
         t->d.type = (uint8_t)y->type;
         t->d.address = y->reg;
         t->d.stale_ms = 5000;
+    }
+    for (size_t i = 0; i < sizeof(k_sensor) / sizeof(k_sensor[0]); i++) {
+        const tag_sys_t *y = &k_sensor[i];
+        rtag_t *t = &s_work[n++];
+        tag_init(t, "io", strchr(y->id, '.') + 1, "io", 0);
+        copy_text(t->d.label, sizeof(t->d.label), y->label);
+        copy_text(t->d.unit, sizeof(t->d.unit), y->unit);
+        copy_text(t->desc, sizeof(t->desc), y->description);
+        t->d.type = (uint8_t)y->type;
+        t->d.address = y->reg;
+        t->d.scale = y->scale;
+        t->d.stale_ms = SENSOR_STALE_MS;
     }
     struct json_object *doc;
     if ((doc = load_json(MINIPLC_PLC_APPLIED)) != NULL) {

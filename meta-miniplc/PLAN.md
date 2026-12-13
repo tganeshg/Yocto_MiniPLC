@@ -165,6 +165,46 @@ poller stopped); the HMI tiles still have to be looked at on the touchscreen.
 
 ---
 
+## DHT11 temperature and humidity sensor (2026-12-13)
+
+- **Wiring:** DATA on GPIO4 (physical pin 7), VCC on **3.3 V** (pin 1, never 5 V: a module's
+  pull-up would put 5 V on the GPIO), GND on pin 6. `FLEXIDON_DHT11_GPIO` in `conf/layer.conf`
+  (empty: no sensor).
+- **Kernel reads it:** overlay `dht11` built with the kernel and named in `config.txt`
+  (`rpi-config` bbappend). Two kernel patches were needed on this RT kernel:
+  - 0003: the interrupt is requested once (probe), not threaded. The driver requested it
+    after every start pulse: on PREEMPT_RT `request_irq()` created a thread in 6.1 ms (ftrace)
+    and the sensor's whole answer is ~4 ms, so every read failed ("Only 0 signal edges").
+    Not threaded it still took 0.2 to 1.5 ms and lost the first bits ("Only 55 signal edges",
+    half the reads). Now counting starts before the line is released.
+  - 0004: newer DHT11s send tenths (`60 0 28 1` = 60 %RH, 28.1 °C); the driver refused every
+    reading that was not a whole degree ("Don't know how to decode data").
+  - 0005: the USB FIQ (Ethernet and Wi-Fi are on USB on the B+) delays the interrupt by 5 to
+    15 us thousands of times a second; when it is later than the next edge, two edges merge and
+    every later high time is measured between the wrong edges (traced with ftrace: about half
+    the reads, while the sensor itself answered 39 start pulses of 40). When the usual decoding
+    fails the driver now decodes from the falling edges (76 us for a 0, 120 us for a 1); it
+    waits 100 ms for an answer instead of 1 s.
+- **`sensor-reader`** (new recipe, own process, normal priority, `driver-common` supervisor):
+  reads the IIO files every 2 s into the tags `io.temp1` (i16, 0.1 °C, pool 5100) and `io.rh1`
+  (u16, 0.1 %RH, pool 5101), published by `plc-firmware` (stale after 45 s). A failed read is
+  tried again a second later; 25 in a row (about 30 s) turn both tags bad (no-connection, or
+  out-of-range for an impossible value) with the last value kept. All zeros (DHT11 just after
+  power-up) is refused.
+- Found on the bench: no answer at all with GND not connected (the module's pull-up still
+  held DATA high); and an undervoltage warning while the wiring was wrong.
+- Tests: `tests/sensor/run_host_test.sh` (PC, fake IIO directory, 25 checks);
+  `tests/sensor/run_sensor_test.py` (Pi) 15/15: 28.6 °C, 56 %RH; good for 30 s, oldest value
+  4 s; the reader stopped: stale after 45 s; the driver unbound: bad, and good again after.
+- On the bench (Pi B+, image `dff9283` + these parts copied): a single driver read succeeds
+  about 2 times in 3 (about 1 in 2 before 0005, never before 0003); with the reader's retry the
+  tag stayed good for 3 minutes, value 1.5 s old in the middle, 6.2 s at most.
+- Jitter test with the reader running (its interrupt is not threaded, so it comes before the
+  PLC): probe all loads, worst start 0.17 ms; real plc-runtime 2 minutes, 12369 cycles, latest
+  start 0.25 ms (0.26 ms before); 0 missed.
+
+---
+
 ## Network settings (2026-12-13, web and display)
 
 - Web **Settings** has two tabs: **Time & NTP** (as before) and **Network**: Ethernet

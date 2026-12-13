@@ -65,6 +65,7 @@ bitbake plc-firmware
 bitbake plc-runtime
 bitbake miniplc-hmi
 bitbake mini-plc-web
+bitbake sensor-reader
 
 # compile-only (fast iteration, skips packaging)
 bitbake -c compile plc-firmware
@@ -154,6 +155,8 @@ python3 meta-miniplc/tests/mqtt/run_mqtt_api_test.py             # MQTT REST + T
 python3 meta-miniplc/tests/mqtt/run_mqtt_test.py                 # MQTT end to end on the Pi: PLC + Modbus sim -> broker, with faults
 python3 meta-miniplc/tests/mqtt/run_both_test.py                 # JSON + Sparkplug B at once on the Pi, two brokers; --timing / --gate add the jitter test (stops the PLC program for minutes)
 python3 meta-miniplc/tests/tags/run_tags_api_test.py             # tag registry and REST on the Pi
+meta-miniplc/tests/sensor/run_host_test.sh                       # DHT11 reader on the PC: fake sensor, tags, faults
+python3 meta-miniplc/tests/sensor/run_sensor_test.py             # DHT11 on the Pi: kernel, reader, tags, faults (~4 min)
 ```
 
 The Modbus test runs its own simulator (pure standard library) that can also
@@ -166,7 +169,7 @@ misbehave, saves settings over REST and checks `/api/tags/values`. Override with
 
 `meta-miniplc` sits on top of `meta-raspberrypi` at `BBFILE_PRIORITY = 20`
 (above meta-oe's 6 and meta-raspberrypi's 9), so its bbappends and the
-higher-versioned `lvgl_9.4.0.bb` win cleanly over upstream. Eight product
+higher-versioned `lvgl_9.4.0.bb` win cleanly over upstream. Nine product
 recipes, tied together by `packagegroup-miniplc.bb`:
 
 | Recipe | Builds | Source |
@@ -178,6 +181,7 @@ recipes, tied together by `packagegroup-miniplc.bb`:
 | `dlms-poller` | Standalone DLMS/COSEM meter poller (`/usr/bin/dlms-poller`) — the **only** binary that links Gurux (GPL-2.0) | `recipes-miniplc/dlms-poller/files/` + shared parser in `recipes-miniplc/dlms-common/` |
 | `modbus-poller` | Standalone Modbus TCP/RTU master (`/usr/bin/modbus-poller`), the only binary that links libmodbus | `recipes-miniplc/modbus-poller/files/` + shared parser in `recipes-miniplc/modbus-common/` |
 | `mqtt-publisher` | Publishes tags and registers to MQTT, as two services with a broker each: JSON (`mqtt-publisher`) and Sparkplug B (`mqtt-publisher --sparkplug`); the only binary that links libmosquitto | `recipes-miniplc/mqtt-publisher/files/` + shared parser and rules in `recipes-miniplc/mqtt-common/` |
+| `sensor-reader` | Reads the DHT11 on the board (GPIO4, through the kernel's `dht11` driver) into the tags `io.temp1`, `io.rh1` (`/usr/bin/sensor-reader`) | `recipes-miniplc/sensor-reader/files/` |
 | `mini-plc-web` | React/Vite SPA served by nginx at `/` | `recipes-miniplc/web/` (source) → packaged as pre-built `web-dist.tar.gz` |
 
 ### Data flow
@@ -212,6 +216,9 @@ mqtt-publisher (own process) tags + registers -> broker (JSON, 4 rule methods, 1
 mqtt-publisher --sparkplug (own process, init script sparkplug-publisher) tags -> its own broker (design 04)
   └─ status -> MDCU_SYS_SPB_* + mqtt.spb_* tags + /run/sparkplug-publisher.json
 
+sensor-reader (own process, normal priority) DHT11 -> io.temp1 / io.rh1 (pool 5100, 5101, tenths)
+  └─ the kernel reads the sensor (overlay dht11, FLEXIDON_DHT11_GPIO in layer.conf); a failed read is retried after 1 s, ~30 s without one -> bad
+
 dlms-poller (own process, GPL-2.0 because it links Gurux)
   └─ polls the meter → writes values + MDCU_SYS_DLM_* status + meter id to the pool
 ```
@@ -245,7 +252,10 @@ Values go through triple buffers to the exchange thread (20 ms). Status and live
 shared memory `plc_shm.h`. PLC tags live at pool registers 48000+, I/O at 5000+.
 
 The kernel is PREEMPT_RT (`recipes-kernel/linux/`, patch must match the kernel version;
-`MINIPLC_RT = "0"` in local.conf builds the stock one). Keep the USB FIQ on.
+`MINIPLC_RT = "0"` in local.conf builds the stock one). Keep the USB FIQ on. The `dht11`
+interrupt is requested once and is not a thread (patch 0003): requested per read on RT it took
+up to 6 ms, longer than the sensor's whole answer. Patch 0004 reads the tenths newer DHT11s send, 0005 decodes from the falling edges when the USB
+FIQ made the interrupt lose an edge.
 
 ### Naming-clash bridge pattern
 

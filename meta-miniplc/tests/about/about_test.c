@@ -36,8 +36,8 @@ int main(int argc, char **argv)
     fxa_read(R, &a);
     CHECK(a.release && !strcmp(a.version, "1.2.0") && !strcmp(a.product, "FlexiDon iX"), "release file: FlexiDon iX 1.2.0");
     CHECK(!strcmp(a.build_time, "2026-12-13T05:12:00Z") && !strcmp(a.commit, "abc1234"), "build time and commit");
-    CHECK(a.n_parts == 8 && a.n_differ == 0, "8 parts, none differs");
-    CHECK(!strcmp(a.parts[0].id, "plc-firmware") && !strcmp(a.parts[7].id, "libmdcu-pool"), "in their order (firmware first, pool library last)");
+    CHECK(a.n_parts == 9 && a.n_differ == 0, "9 parts, none differs");
+    CHECK(!strcmp(a.parts[0].id, "plc-firmware") && !strcmp(a.parts[8].id, "libmdcu-pool"), "in their order (firmware first, pool library last)");
     const fxa_part_t *fw = part(&a, "plc-firmware"), *mq = part(&a, "mqtt-publisher"), *web = part(&a, "mini-plc-web");
     CHECK(fw && !strcmp(fw->name, "Firmware (REST, tags)") && fw->build[0] == 'r' && !strcmp(fw->version, "1.2.0"), "a part: name, version, build");
     CHECK(mq && mq->n_pids == 2 && web && web->running == FXA_RUN_NONE, "MQTT has two services, the web pages none");
@@ -105,7 +105,7 @@ int main(int argc, char **argv)
     snprintf(t, sizeof(t), "%s/usr/share/flexidon/parts/dlms-poller", R);
     unlink(t);
     fxa_read(R, &a);
-    CHECK(a.n_parts == 7 && a.n_differ == 2, "a part gone counts too");
+    CHECK(a.n_parts == 8 && a.n_differ == 2, "a part gone counts too");
 
     puts("== no release file (parts copied onto an older device)");
     snprintf(t, sizeof(t), "%s/etc/flexidon-release", R);

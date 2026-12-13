@@ -1,0 +1,32 @@
+From: meta-miniplc
+Subject: [PATCH] iio: dht11: read the tenths newer DHT11 sensors send
+
+A DHT11 used to send 0 in the second byte of humidity and of temperature.
+Newer ones send tenths there, e.g. 60 0 28 1 for 60 %RH and 28.1 degC, and
+bit 7 of the temperature's tenths for a temperature below zero. The driver
+took a DHT11 only with both bytes 0 and failed the read otherwise ("Don't
+know how to decode data"), so on such a sensor every reading that was not a
+whole degree was lost.
+
+Take tenths 0 to 9 for a DHT11. The checksum has already been checked; a
+DHT22 (first byte below 4) is unchanged.
+
+Upstream-Status: Pending
+--- a/drivers/iio/humidity/dht11.c
++++ b/drivers/iio/humidity/dht11.c
+@@ -154,9 +154,12 @@
+ 		dht11->temperature = (((temp_int & 0x7f) << 8) + temp_dec) *
+ 					((temp_int & 0x80) ? -100 : 100);
+ 		dht11->humidity = ((hum_int << 8) + hum_dec) * 100;
+-	} else if (temp_dec == 0 && hum_dec == 0) {  /* DHT11 */
+-		dht11->temperature = temp_int * 1000;
+-		dht11->humidity = hum_int * 1000;
++	} else if (hum_dec <= 9 && (temp_dec & 0x7f) <= 9) {  /* DHT11 */
++		/* Newer DHT11s send tenths in the second byte; bit 7 of the
++		 * temperature's marks a temperature below zero. */
++		dht11->temperature = (temp_int * 10 + (temp_dec & 0x7f)) *
++					((temp_dec & 0x80) ? -100 : 100);
++		dht11->humidity = hum_int * 1000 + hum_dec * 100;
+ 	} else {
+ 		dev_err(dht11->dev,
+ 			"Don't know how to decode data: %d %d %d %d\n",

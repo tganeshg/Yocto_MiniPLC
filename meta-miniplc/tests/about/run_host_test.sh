@@ -49,7 +49,7 @@ check(not deep & set(a), "nothing technical for customers", deep & set(a))
 G = lambda p: json.load(urllib.request.urlopen("http://127.0.0.1:5080/api/system/" + p, timeout=5))
 d = G("diagnostics")
 check(d["version"] == "1.2.0" and d["release"] and d["commit"] == "def5678", "diagnostics: version, commit", d)
-check(d["buildTime"] == "2026-12-13T05:12:00Z" and d["partsDiffer"] == 0 and len(d["parts"]) == 8, "diagnostics: build time, 8 parts as built")
+check(d["buildTime"] == "2026-12-13T05:12:00Z" and d["partsDiffer"] == 0 and len(d["parts"]) == 9, "diagnostics: build time, 9 parts as built")
 p = {x["id"]: x for x in d["parts"]}
 check(p["plc-firmware"]["running"] is False and p["mini-plc-web"]["running"] is None and p["mqtt-publisher"]["services"] == [True, True],
       "running: MQTT both (init scripts), web none", {k: (v["running"], v["services"]) for k, v in p.items()})

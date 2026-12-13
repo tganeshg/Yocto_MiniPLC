@@ -1,4 +1,4 @@
-# Append the 7-inch DSI overlay to the boot config.txt produced by
+# Append the 7-inch DSI overlay (and the DHT11 sensor's) to the boot config.txt produced by
 # meta-raspberrypi's rpi-config recipe.
 #
 # The stock rpi-config_git.bb writes ${DEPLOYDIR}/${BOOTFILES_DIR_NAME}/config.txt
@@ -17,6 +17,11 @@ do_deploy:append() {
         echo "# MiniHMI silent boot (meta-miniplc)" >> ${CONFIG}
         echo "disable_splash=1" >> ${CONFIG}
         echo "avoid_warnings=1" >> ${CONFIG}
+    fi
+    if [ -n "${FLEXIDON_DHT11_GPIO}" ] && [ -f "${CONFIG}" ]; then
+        echo "" >> ${CONFIG}
+        echo "# DHT11 sensor, read by the kernel's dht11 driver (meta-miniplc, sensor-reader)" >> ${CONFIG}
+        echo "dtoverlay=dht11,gpiopin=${FLEXIDON_DHT11_GPIO}" >> ${CONFIG}
     fi
     if [ "${VC4GRAPHICS}" = "1" ] && [ -f "${CONFIG}" ]; then
         echo "" >> ${CONFIG}

@@ -1,0 +1,103 @@
+From: meta-miniplc
+Subject: [PATCH] iio: dht11: request the interrupt once, not threaded
+
+The driver sends the start pulse and only then requests the interrupt that
+timestamps the sensor's answer, about 4 ms of pulses, and frees it after
+every read. On PREEMPT_RT every interrupt becomes a thread, created by
+request_irq(): measured 6.1 ms on a Raspberry Pi B+ (ARMv6, 700 MHz), so
+every read failed with "Only 0 signal edges detected". Not threaded it
+still took 0.2 to 1.5 ms, which loses the first bits: half the reads failed
+with "Only 55 signal edges detected".
+
+Request the interrupt once in probe, IRQF_NO_THREAD, so its timestamps are
+taken when the edge comes. The handler already ignores edges outside a
+read (num_edges -1). Counting starts just before the line is released, so
+the release is always the first edge: keep one more, and the decoder's
+offset (preamble + edges - edges per read) points past it.
+
+Upstream-Status: Pending
+--- a/drivers/iio/humidity/dht11.c
++++ b/drivers/iio/humidity/dht11.c
+@@ -84,7 +84,8 @@
+ 
+ 	/* num_edges: -1 means "no transmission in progress" */
+ 	int				num_edges;
+-	struct {s64 ts; int value; }	edges[DHT11_EDGES_PER_READ];
++	/* + 1: the host releasing the line is the first edge */
++	struct {s64 ts; int value; }	edges[DHT11_EDGES_PER_READ + 1];
+ };
+ 
+ #ifdef CONFIG_DYNAMIC_DEBUG
+@@ -174,12 +175,12 @@
+ 	struct iio_dev *iio = data;
+ 	struct dht11 *dht11 = iio_priv(iio);
+ 
+-	if (dht11->num_edges < DHT11_EDGES_PER_READ && dht11->num_edges >= 0) {
++	if (dht11->num_edges < DHT11_EDGES_PER_READ + 1 && dht11->num_edges >= 0) {
+ 		dht11->edges[dht11->num_edges].ts = ktime_get_boottime_ns();
+ 		dht11->edges[dht11->num_edges++].value =
+ 						gpiod_get_value(dht11->gpiod);
+ 
+-		if (dht11->num_edges >= DHT11_EDGES_PER_READ)
++		if (dht11->num_edges >= DHT11_EDGES_PER_READ + 1)
+ 			complete(&dht11->completion);
+ 	}
+ 
+@@ -214,27 +215,21 @@
+ 
+ 		reinit_completion(&dht11->completion);
+ 
+-		dht11->num_edges = 0;
+ 		ret = gpiod_direction_output(dht11->gpiod, 0);
+ 		if (ret)
+ 			goto err;
+ 		usleep_range(DHT11_START_TRANSMISSION_MIN,
+ 			     DHT11_START_TRANSMISSION_MAX);
++		/* The interrupt is on all the time (see probe): count from the
++		 * release, so that no edge of the answer can be missed. */
++		WRITE_ONCE(dht11->num_edges, 0);
+ 		ret = gpiod_direction_input(dht11->gpiod);
+ 		if (ret)
+ 			goto err;
+ 
+-		ret = request_irq(dht11->irq, dht11_handle_irq,
+-				  IRQF_TRIGGER_RISING | IRQF_TRIGGER_FALLING,
+-				  iio_dev->name, iio_dev);
+-		if (ret)
+-			goto err;
+-
+ 		ret = wait_for_completion_killable_timeout(&dht11->completion,
+ 							   HZ);
+ 
+-		free_irq(dht11->irq, iio_dev);
+-
+ #ifdef CONFIG_DYNAMIC_DEBUG
+ 		dht11_edges_print(dht11);
+ #endif
+@@ -294,6 +289,7 @@
+ 	struct device *dev = &pdev->dev;
+ 	struct dht11 *dht11;
+ 	struct iio_dev *iio;
++	int ret;
+ 
+ 	iio = devm_iio_device_alloc(dev, sizeof(*dht11));
+ 	if (!iio) {
+@@ -321,6 +317,18 @@
+ 	init_completion(&dht11->completion);
+ 	mutex_init(&dht11->lock);
+ 	iio->name = pdev->name;
++
++	/*
++	 * Requested once, not for every read: on PREEMPT_RT request_irq()
++	 * creates a thread and took up to 6 ms on a Raspberry Pi B+, longer
++	 * than the whole answer. Not threaded, so the timestamps are taken
++	 * when the edge comes. Edges outside a read are ignored.
++	 */
++	ret = devm_request_irq(dev, dht11->irq, dht11_handle_irq,
++			       IRQF_TRIGGER_RISING | IRQF_TRIGGER_FALLING |
++			       IRQF_NO_THREAD, pdev->name, iio);
++	if (ret)
++		return ret;
+ 	iio->info = &dht11_iio_info;
+ 	iio->modes = INDIO_DIRECT_MODE;
+ 	iio->channels = dht11_chan_spec;

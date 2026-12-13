@@ -23,6 +23,7 @@ RDEPENDS:${PN} = "\
     miniplc-hmi \
     dlms-poller \
     modbus-poller \
+    sensor-reader \
     mqtt-publisher \
     mini-plc-web \
     nginx \

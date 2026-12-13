@@ -147,6 +147,9 @@
 /* ---- local digital I/O (writer: plc-runtime), published as tags io.* ---- */
 #define MDCU_IO_DI                (MDCU_RNG_I_BASE + 0U)      /* 4 x bool, one register each */
 #define MDCU_IO_DO                (MDCU_RNG_I_BASE + 10U)     /* 4 x bool, as driven */
+/* Sensors on the board, written by sensor-reader (tags io.temp1, io.rh1) */
+#define MDCU_IO_TEMP1             (MDCU_RNG_I_BASE + 100U)    /* i16, 0.1 °C (DHT11) */
+#define MDCU_IO_RH1               (MDCU_RNG_I_BASE + 101U)    /* u16, 0.1 %RH (DHT11) */
 
 /* ---- values of the PLC project's own tags (plc.*), 4 registers each ----
  * Reserved at the end of R; protocol settings may not use it. */

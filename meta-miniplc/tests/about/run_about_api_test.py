@@ -48,7 +48,7 @@ check(not deep & set(a), "nothing technical", deep & set(a))
 
 print("-- Diagnostics (service)")
 check(d["release"] and d["commit"] == rel.get("COMMIT") and d["buildTime"] == rel.get("BUILD_TIME"), "commit and build time as in the release file", (d, rel))
-check(len(d["parts"]) == 8 and d["partsDiffer"] == 0, f"8 parts, all as built ({d['partsDiffer']} differ)", [p for p in d["parts"] if p["differs"]])
+check(len(d["parts"]) == 9 and d["partsDiffer"] == 0, f"9 parts, all as built ({d['partsDiffer']} differ)", [p for p in d["parts"] if p["differs"]])
 for p in d["parts"]:
     if p["id"] in ("mini-plc-web", "libmdcu-pool"):
         check(p["running"] is None, f"{p['id']}: not a service")
