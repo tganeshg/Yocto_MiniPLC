@@ -10,6 +10,7 @@ import Status from "./pages/Status.jsx";
 import Tags from "./pages/Tags.jsx";
 import Settings from "./pages/Settings.jsx";
 import About from "./pages/About.jsx";
+import Licenses from "./pages/Licenses.jsx";
 import Placeholder from "./pages/Placeholder.jsx";
 import { NAV_LEAVES } from "./layout/navModel.js";
 
@@ -50,6 +51,8 @@ export default function App() {
           )}
         />
       ))}
+      {/* linked from About, not in the menu */}
+      <Route path="/about/licenses" element={page("Open-source licenses", <Licenses />)} />
       {/* the page before JSON and Sparkplug B were split */}
       <Route path="/iot/mqtt" element={<Navigate to="/iot/mqtt/json" replace />} />
       <Route path="*" element={page("Not found", <Placeholder name="Page not found" />)} />

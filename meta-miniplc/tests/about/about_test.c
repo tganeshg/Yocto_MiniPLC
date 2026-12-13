@@ -43,7 +43,11 @@ int main(int argc, char **argv)
     CHECK(mq && mq->n_pids == 2 && web && web->running == FXA_RUN_NONE, "MQTT has two services, the web pages none");
     CHECK(fw && fw->running == FXA_RUN_NO, "no pid file: not running");
     CHECK(a.kernel[0] && a.hostname[0], "kernel and host name from uname");
-    CHECK(fxa_n_credits == 8 && !strcmp(fxa_credits[5].license, "GPL-2.0"), "credits, Gurux GPL-2.0");
+    CHECK(!strcmp(a.model_name, "FlexiDon iX-100") && !strcmp(a.model, "FX-100") && !strcmp(a.hw_rev, "R1"), "device file: product, model, revision");
+    CHECK(!strcmp(a.manufacturer, "Your Company Ltd.") && !strcmp(a.support_email, "support@example.com")
+          && !strcmp(a.source_email, "opensource@example.com"), "manufacturer, support, source offer");
+    CHECK(!strcmp(a.release_date, "2026-12-13") && !strcmp(a.ip, "10.42.0.252"), "release date, IP address");
+    CHECK(!a.serial[0], "no board serial yet: no product serial");
 
     puts("== hardware");
     put(R, "/proc/device-tree/model", "Raspberry Pi Model B Plus Rev 1.2");     /* the device's has a NUL, no newline */
@@ -51,9 +55,28 @@ int main(int argc, char **argv)
     put(R, "/sys/class/net/eth0/address", "b8:27:eb:80:1a:cf\n");
     put(R, "/etc/os-release", "NAME=\"Poky\"\nPRETTY_NAME=\"Poky 4.0.25 (kirkstone)\"\n");
     fxa_read(R, &a);
-    CHECK(!strcmp(a.model, "Raspberry Pi Model B Plus Rev 1.2"), "model");
-    CHECK(!strcmp(a.serial, "0000000012801acf"), "serial");
-    CHECK(!strcmp(a.mac, "b8:27:eb:80:1a:cf") && !strcmp(a.os, "Poky 4.0.25 (kirkstone)"), "MAC and OS");
+    CHECK(!strcmp(a.board, "Raspberry Pi Model B Plus Rev 1.2") && !strcmp(a.board_serial, "0000000012801acf"), "board and its serial (Diagnostics)");
+    CHECK(!strcmp(a.serial, "FX100-12801ACF"), "product serial: prefix and the board's last 8 digits");
+    CHECK(!strcmp(a.mac, "B8:27:EB:80:1A:CF") && !strcmp(a.os, "Poky 4.0.25 (kirkstone)"), "MAC (upper case) and OS");
+    snprintf(t, sizeof(t), "%s/etc/flexidon-device", R);
+    char dev[2048] = "";
+    FILE *df = fopen(t, "r");
+    size_t dn = df ? fread(dev, 1, sizeof(dev) - 1, df) : 0;
+    if (df) fclose(df);
+    dev[dn] = '\0';
+    put(R, "/etc/flexidon-device", "MODEL_NAME=\"Acme Box\"\nSERIAL=\"AB-000042\"\n");
+    fxa_read(R, &a);
+    CHECK(!strcmp(a.serial, "AB-000042") && !strcmp(a.model_name, "Acme Box") && !a.support_email[0], "a set serial wins; what is missing stays empty");
+    snprintf(t, sizeof(t), "%s/etc/flexidon-device", R);
+    unlink(t);
+    fxa_read(R, &a);
+    CHECK(!strcmp(a.model_name, "FlexiDon iX") && !strcmp(a.serial, "12801ACF"), "no device file: product name, the board's digits");
+    put(R, "/etc/flexidon-device", dev);
+    char ip[16];
+    put(R, "/run/flexidon-ip", "");
+    fxa_read_ip(R, ip);
+    CHECK(!ip[0], "no address: empty");
+    put(R, "/run/flexidon-ip", "10.42.0.252\n");
 
     puts("== running");
     snprintf(t, sizeof(t), "%d\n", (int)getpid());
@@ -92,7 +115,8 @@ int main(int argc, char **argv)
 
     puts("== nothing at all");
     fxa_read("/nonexistent-root", &a);
-    CHECK(!a.release && !a.version[0] && a.n_parts == 0 && !strcmp(a.product, "FlexiDon iX") && a.kernel[0], "empty, no crash");
+    CHECK(!a.release && !a.version[0] && a.n_parts == 0 && !strcmp(a.product, "FlexiDon iX") && a.kernel[0]
+          && !strcmp(a.model_name, "FlexiDon iX") && !a.ip[0], "empty, no crash");
 
     printf("about: %d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;

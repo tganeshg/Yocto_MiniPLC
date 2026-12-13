@@ -8,6 +8,9 @@
  * A protocol's tab (and its rows in the pool usage map) only appears once it
  * has been configured --- see isModbusConfigured() / isDlmsConfigured().
  *
+ * The last tab, Diagnostics, is for service: builds, parts, kernel (components/
+ * Diagnostics.jsx); the customer About page leaves them out.
+ *
  * Each section shows a health card (connection + poll counters) plus a table of
  * its readings with the live value and quality of their tags.
  *
@@ -26,6 +29,7 @@ import { usePoll } from "../hooks/usePoll.js";
 import { useTags } from "../hooks/useTags.js";
 import { enumText, rawText, tagsOfReadings, valueText } from "../domain/tags.js";
 import { Quality, TagValue } from "../components/Quality.jsx";
+import Diagnostics from "../components/Diagnostics.jsx";
 
 // ---- pool register classes (mirrors mdcu_regmap.h) ------------------------
 const POOL_CLASSES = [
@@ -431,6 +435,7 @@ export default function Status() {
     { id: "pool", label: "Pool Registers", icon: "bi-table" },
     ...(modbusOn ? [{ id: "modbus", label: "Modbus Master", icon: "bi-hdd-network" }] : []),
     ...(dlmsOn ? [{ id: "dlms", label: "DLMS / COSEM Master", icon: "bi-lightning-charge" }] : []),
+    { id: "diag", label: "Diagnostics", icon: "bi-wrench-adjustable" },
   ];
   // A tab can disappear (config loads late / protocol removed): fall back to Pool.
   const activeTab = tabs.some((t) => t.id === tab) ? tab : "pool";
@@ -459,6 +464,7 @@ export default function Status() {
         ))}
       </ul>
 
+      {activeTab === "diag" && <Diagnostics />}
       {activeTab === "pool" && (
         <PoolRegisterSection reads={reads} dlmsReads={dreads} modbusOn={modbusOn} dlmsOn={dlmsOn} />
       )}

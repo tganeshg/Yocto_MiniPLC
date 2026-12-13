@@ -269,6 +269,13 @@ every release. Each product recipe inherits `flexidon-part` (installs
 changes. Both About screens read these through `recipes-miniplc/about-common/`
 (`GET /api/system/about`, HMI About tab); never type a version into the code.
 
+Customer screens show the product, not the technology: About (web and display) has
+product name, version, serial, network, support and licenses, from `/etc/flexidon-device`
+(placeholders until set at the factory). Builds, parts, kernel, board and commit go to
+web Status > Diagnostics (`GET /api/system/diagnostics`). The image ships every
+component's license text (`scripts/flexidon-licenses.sh` -> `/usr/share/flexidon/licenses`,
+web `/about/licenses`, `GET /api/system/licenses`) with the GPL source-code offer.
+
 ### Config persistence
 
 Protocol and device config lives in `/etc/plc/` (`modbus_master.json`,

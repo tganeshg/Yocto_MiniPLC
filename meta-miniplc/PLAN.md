@@ -140,9 +140,24 @@ poller stopped); the HMI tiles still have to be looked at on the touchscreen.
   adds the parts (version, build, running) and the open-source list.
 - The made-up device data on the web Overview (model, firmware v0.4.1, serial FX24-000137)
   is gone. Serial: the Raspberry Pi's own until there is a product serial.
+- **2026-12-13, second step: customer screens without deep technical detail.** About
+  (web and display) now shows the product as sold: name, version, release date, serial,
+  model, network, support, manufacturer, licenses. It comes from `/etc/flexidon-device`
+  (`about-common/flexidon-device`, placeholders: FlexiDon iX-100, FX-100 rev R1, Your
+  Company Ltd., example.com addresses; the serial is SERIAL_PREFIX plus the board's last
+  8 digits until there is a product serial). The technical part moved to web Status >
+  Diagnostics (`GET /api/system/diagnostics`), open to all until there is a login.
+  The open-source licenses page (`/about/licenses`, `GET /api/system/licenses`) lists every
+  component of the image (125) with its license texts and the GPL/LGPL source-code offer;
+  the image copies the texts with `scripts/flexidon-licenses.sh` (one folder per recipe,
+  about 3 MB; Yocto's COPY_LIC_DIRS would repeat the kernel's for every module).
+  Before selling: real company data in `flexidon-device`, a real source-offer address,
+  and a legal check of the GPL/LGPL duties (Gurux, libmodbus relinking).
+  On the Pi (copied: firmware r19, HMI r29, web r12, device file, license texts); jitter
+  test passed again (probe worst start 0.17 ms, real plc-runtime 0.25 ms, 0 missed).
 - Not done: updating the software from the screens (the Settings tile says "no updates yet").
-- Tests: `tests/about/run_host_test.sh` (PC) 19 + 6 checks; on the Pi
-  `tests/about/run_about_api_test.py` 15/15 (read only). Jitter test: probe all loads,
+- Tests: `tests/about/run_host_test.sh` (PC) 25 + 16 checks; on the Pi
+  `tests/about/run_about_api_test.py` 25/25 (read only). Jitter test: probe all loads,
   worst start 0.16 ms; real plc-runtime 2 minutes, 0.34 ms; 0 missed.
 - On the Pi (copied, no image yet): firmware r18, HMI r28, web r11, the eight part files,
   the release file and os-release. The other parts' programs are unchanged code and were

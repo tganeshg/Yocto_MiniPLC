@@ -1,0 +1,13 @@
+# FlexiDon iX: the product as the customer sees it (About screens, web and display).
+# Set at the factory; these are placeholders until the real names exist.
+# SERIAL empty: made from SERIAL_PREFIX and the board's own serial number.
+MODEL_NAME="FlexiDon iX-100"
+MODEL="FX-100"
+HW_REV="R1"
+TAGLINE="Flexible data collector and controller"
+MANUFACTURER="Your Company Ltd."
+SUPPORT_EMAIL="support@example.com"
+SUPPORT_WEB="www.example.com"
+SOURCE_OFFER_EMAIL="opensource@example.com"
+SERIAL_PREFIX="FX100"
+SERIAL=""

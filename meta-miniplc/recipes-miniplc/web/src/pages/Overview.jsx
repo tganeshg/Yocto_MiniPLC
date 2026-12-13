@@ -195,7 +195,6 @@ export default function Overview() {
   const net = usePoll(getNetwork, 10000);
   const health = usePoll(getHealth, 2000);
   const about = usePoll(getAbout, 60000).data;
-  const web = about?.parts?.find((p) => p.id === "mini-plc-web");
   // Gauge values only while the device answers; "--" rather than an old number.
   const hl = health.error ? null : health.data;
   const loadPct = hl?.cpuPct ?? null;
@@ -277,17 +276,17 @@ export default function Overview() {
               <i className="bi bi-hdd-rack" />
             </span>
             <div>
-              <div className="ov-device-title">Device</div>
-              <div className="ov-device-sub">Flexible Data Collector &amp; Controller</div>
+              <div className="ov-device-title">{about?.product || "Device"}</div>
+              <div className="ov-device-sub">{about?.tagline || "Flexible data collector and controller"}</div>
             </div>
           </div>
           <dl className="ov-kv">
             <dt>Model</dt>
-            <dd>{about?.model || "--"}</dd>
+            <dd>{about?.model ? `${about.model}${about.hwRev ? ` rev ${about.hwRev}` : ""}` : "--"}</dd>
             <dt>Version</dt>
-            <dd>{about ? `${about.product} ${about.version || ""}` : "--"}</dd>
-            <dt>UI</dt>
-            <dd>{web ? `${web.version} ${web.build}` : "--"}</dd>
+            <dd>{about?.version || "--"}</dd>
+            <dt>Network</dt>
+            <dd>{about?.ip || "--"}</dd>
             <dt>Serial</dt>
             <dd>{about?.serial || "--"}</dd>
             <dt>Uptime</dt>

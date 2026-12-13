@@ -146,7 +146,7 @@ static tile_t iot_state[2], iot_broker[2], iot_msgs[2];
 static tile_t st_network, st_time, st_display, st_logging, st_update, st_reboot;
 
 /* About tiles */
-static tile_t ab_version, ab_build, ab_kernel, ab_hw, ab_license, ab_credits;
+static tile_t ab_product, ab_version, ab_serial, ab_network, ab_support, ab_licenses;
 
 /* Network config modal */
 static lv_obj_t *netcfg_modal      = NULL;
@@ -1118,26 +1118,9 @@ static void theme_toggle_event_cb(lv_event_t *e)
     lv_async_call(theme_rebuild_async_cb, NULL);
 }
 
-/* "Raspberry Pi Model B Plus Rev 1.2" -> "RPi B+ 1.2" (the tile is narrow; the web
- * page shows the full name). */
-static void short_model(const char *m, char *out, size_t n)
-{
-    char t[64];
-    snprintf(t, sizeof(t), "%s", m[0] ? m : "unknown");
-    const char *from[] = { "Raspberry Pi ", "Model ", " Plus", "Rev " };
-    const char *to[]   = { "RPi ",          "",       "+",     ""     };
-    for (size_t i = 0; i < sizeof(from) / sizeof(from[0]); i++) {
-        char *p = strstr(t, from[i]);
-        if (!p) continue;
-        char rest[64];
-        snprintf(rest, sizeof(rest), "%s", p + strlen(from[i]));
-        snprintf(p, sizeof(t) - (size_t)(p - t), "%s%s", to[i], rest);
-    }
-    snprintf(out, n, "%s", t);
-}
-
-/* Same tiles and the same data as the web About page (GET /api/system/about), both
- * read through flexidon_about. */
+/* The product as the customer sees it: the same six tiles and data as the web About
+ * page (GET /api/system/about), both read through flexidon_about. Builds, parts and
+ * kernel are for service: the web's Status > Diagnostics. */
 static void about_create(lv_obj_t *parent)
 {
     lv_obj_clear_flag(parent, LV_OBJ_FLAG_SCROLLABLE);
@@ -1146,30 +1129,35 @@ static void about_create(lv_obj_t *parent)
 
     static fxa_info_t a;                    /* 2 kB: not on the stack */
     fxa_read(fxa_root(), &a);
-    char v[64], s[96];
+    char s[96];
+    /* plain ASCII: the font has no middle dot or ellipsis */
+    snprintf(s, sizeof(s), "%s%s%s%s%s", a.model[0] ? "Model " : "", a.model,
+             a.model[0] && a.hw_rev[0] ? ", " : "", a.hw_rev[0] ? "rev " : "", a.hw_rev);
+    ab_product = create_tile(parent, 0, 0, "PRODUCT", a.model_name, s);
 
-    snprintf(s, sizeof(s), "%s%s%s", a.product, a.commit[0] ? ", " : "", a.commit);
-    ab_version = create_tile(parent, 0, 0, "VERSION", a.version[0] ? a.version : "unknown", s);
-    set_tile_led(&ab_version, a.release && !a.n_differ ? COL_LED_GREEN : COL_LED_YELLOW);
+    if (a.release_date[0]) snprintf(s, sizeof(s), "Released %s", a.release_date);
+    else                   s[0] = '\0';
+    ab_version = create_tile(parent, 1, 0, "VERSION", a.version[0] ? a.version : "unknown", s);
 
-    snprintf(v, sizeof(v), "%.10s", a.build_time[0] ? a.build_time : "unknown");
-    if (!a.release)        snprintf(s, sizeof(s), "no release file");
-    else if (a.n_differ)   snprintf(s, sizeof(s), "%d part%s changed since", a.n_differ, a.n_differ == 1 ? "" : "s");
-    else                   snprintf(s, sizeof(s), "%d parts, all from this build", a.n_parts);
-    ab_build = create_tile(parent, 1, 0, "BUILD", v, s);
+    ab_serial = create_tile(parent, 2, 0, "SERIAL", a.serial[0] ? a.serial : "unknown", "also on the label");
 
-    ab_kernel = create_tile(parent, 2, 0, "KERNEL", a.kernel[0] ? a.kernel : "unknown",
-                            a.realtime ? "Real-time, Yocto kirkstone" : "Yocto kirkstone");
+    ab_network = create_tile(parent, 0, 1, "NETWORK", a.ip[0] ? a.ip : "not connected", a.mac);
 
-    short_model(a.model, v, sizeof(v));
-    snprintf(s, sizeof(s), "Serial %s", a.serial[0] ? a.serial : "unknown");
-    ab_hw = create_tile(parent, 0, 1, "HARDWARE", v, s);
+    ab_support = create_tile(parent, 1, 1, "SUPPORT", a.support_web[0] ? a.support_web : "--", a.support_email);
 
-    ab_license = create_tile(parent, 1, 1, "LICENSE", FXA_LICENSE, FXA_LICENSE_NOTE);
+    ab_licenses = create_tile(parent, 2, 1, "LICENSES", "Open source", "See About in the web page");
+}
 
-    snprintf(v, sizeof(v), "%d parts", fxa_n_credits);   /* plain ASCII: the font has no middle dot or ellipsis */
-    snprintf(s, sizeof(s), "%s, %s ...", fxa_credits[0].name, fxa_credits[4].name);
-    ab_credits = create_tile(parent, 2, 1, "CREDITS", v, s);
+/* The address can come or change after start (DHCP). */
+static void about_update(void)
+{
+    static char shown[16] = "?";
+    char ip[16];
+    fxa_read_ip(fxa_root(), ip);
+    if (strcmp(ip, shown) != 0) {
+        set_tile_value(&ab_network, ip[0] ? ip : "not connected");
+        snprintf(shown, sizeof(shown), "%s", ip);
+    }
 }
 
 /*****************************
@@ -2168,6 +2156,7 @@ void menu_loop(void)
                 case mm_protocols_id: protocols_update(); break;
                 case mm_dlms_id:      dlms_update();      break;
                 case mm_iot_id:       iot_update();       break;
+                case mm_about_id:     about_update();     break;
                 default: break;
             }
             last_update_time = now;

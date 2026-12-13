@@ -1,12 +1,17 @@
 /*
- * GET /api/system/about --- the device and its software, for the About page (the
- * display's About tab reads the same files through flexidon_about).
+ * The device and its software, read through flexidon_about (the display reads the same).
  *
- *   { product, version, buildTime, commit, release (false: no /etc/flexidon-release),
- *     kernel, realtime, os, model, serial, mac, hostname,
- *     parts: [{ id, name, version, build, running: true | false | "some" | null,
- *               services: [true, false], differs }], partsDiffer,
- *     license, licenseNote, credits: [{ name, version, license, usedBy }] }
+ * GET /api/system/about        for customers: { product, tagline, version, releaseDate,
+ *                              model, hwRev, serial, ip, mac, manufacturer, supportEmail,
+ *                              supportWeb, copyrightYear }
+ * GET /api/system/diagnostics  for service: { version, release, buildTime, commit, kernel,
+ *                              realtime, os, board, boardSerial, hostname,
+ *                              parts: [{ id, name, version, build, running: true | false |
+ *                              "some" | null, services: [bool], differs }], partsDiffer }
+ * GET /api/system/licenses     { product, sourceOfferEmail, components: [{ name, version,
+ *                              license, files: [..] }] } from the image's license manifest
+ *                              and texts (scripts/flexidon-licenses.sh)
+ * GET /api/system/licenses?name=<component>&file=<file>   that license text, text/plain
  */
 #include "rest_about.h"
 #include "rest_util.h"
@@ -15,12 +20,18 @@
 #include <civetweb.h>
 #include <json-c/json.h>
 
+#include <dirent.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
+#include <sys/stat.h>
 
 #define STR(s) json_object_new_string(s)
 #define OPT(s) ((s)[0] ? json_object_new_string(s) : NULL)
+#define LIC_DIR      "/usr/share/flexidon/licenses"
+#define LIC_MANIFEST LIC_DIR "/license.manifest"
+#define LIC_TEXT_MAX (1024 * 1024)
 
 const char *rest_about_version(char *buf, size_t n)
 {
@@ -32,23 +43,54 @@ const char *rest_about_version(char *buf, size_t n)
     return buf;
 }
 
-static int handle_about(struct mg_connection *conn, void *cbdata)
+/* GET only; reads the info. NULL after replying. */
+static fxa_info_t *begin(struct mg_connection *conn)
 {
-    (void)cbdata;
-    if (rest_options(conn)) return 204;
     if (strcmp(mg_get_request_info(conn)->request_method, "GET") != 0) {
         rest_reply_error(conn, 405, "GET only");
-        return 405;
+        return NULL;
     }
     fxa_info_t *a = malloc(sizeof(*a));
     if (!a) {
         rest_reply_error(conn, 500, "out of memory");
-        return 500;
+        return NULL;
     }
     fxa_read(fxa_root(), a);
+    return a;
+}
 
-    struct json_object *o = json_object_new_object(), *parts = json_object_new_array(), *cr = json_object_new_array();
-    json_object_object_add(o, "product", STR(a->product));
+static int handle_about(struct mg_connection *conn, void *cbdata)
+{
+    (void)cbdata;
+    if (rest_options(conn)) return 204;
+    fxa_info_t *a = begin(conn);
+    if (!a) return 400;
+    struct json_object *o = json_object_new_object();
+    json_object_object_add(o, "product", STR(a->model_name));
+    json_object_object_add(o, "tagline", OPT(a->tagline));
+    json_object_object_add(o, "version", OPT(a->version));
+    json_object_object_add(o, "releaseDate", OPT(a->release_date));
+    json_object_object_add(o, "model", OPT(a->model));
+    json_object_object_add(o, "hwRev", OPT(a->hw_rev));
+    json_object_object_add(o, "serial", OPT(a->serial));
+    json_object_object_add(o, "ip", OPT(a->ip));
+    json_object_object_add(o, "mac", OPT(a->mac));
+    json_object_object_add(o, "manufacturer", OPT(a->manufacturer));
+    json_object_object_add(o, "supportEmail", OPT(a->support_email));
+    json_object_object_add(o, "supportWeb", OPT(a->support_web));
+    json_object_object_add(o, "copyrightYear", a->release_date[0] ? json_object_new_int(atoi(a->release_date)) : NULL);
+    free(a);
+    rest_reply_json(conn, 200, o);
+    return 200;
+}
+
+static int handle_diagnostics(struct mg_connection *conn, void *cbdata)
+{
+    (void)cbdata;
+    if (rest_options(conn)) return 204;
+    fxa_info_t *a = begin(conn);
+    if (!a) return 400;
+    struct json_object *o = json_object_new_object(), *parts = json_object_new_array();
     json_object_object_add(o, "version", OPT(a->version));
     json_object_object_add(o, "release", json_object_new_boolean(a->release));
     json_object_object_add(o, "buildTime", OPT(a->build_time));
@@ -56,9 +98,8 @@ static int handle_about(struct mg_connection *conn, void *cbdata)
     json_object_object_add(o, "kernel", OPT(a->kernel));
     json_object_object_add(o, "realtime", json_object_new_boolean(a->realtime));
     json_object_object_add(o, "os", OPT(a->os));
-    json_object_object_add(o, "model", OPT(a->model));
-    json_object_object_add(o, "serial", OPT(a->serial));
-    json_object_object_add(o, "mac", OPT(a->mac));
+    json_object_object_add(o, "board", OPT(a->board));
+    json_object_object_add(o, "boardSerial", OPT(a->board_serial));
     json_object_object_add(o, "hostname", OPT(a->hostname));
     for (int i = 0; i < a->n_parts; i++) {
         const fxa_part_t *p = &a->parts[i];
@@ -76,17 +117,126 @@ static int handle_about(struct mg_connection *conn, void *cbdata)
     }
     json_object_object_add(o, "parts", parts);
     json_object_object_add(o, "partsDiffer", json_object_new_int(a->n_differ));
-    json_object_object_add(o, "license", STR(FXA_LICENSE));
-    json_object_object_add(o, "licenseNote", STR(FXA_LICENSE_NOTE));
-    for (int i = 0; i < fxa_n_credits; i++) {
-        struct json_object *e = json_object_new_object();
-        json_object_object_add(e, "name", STR(fxa_credits[i].name));
-        json_object_object_add(e, "version", OPT(fxa_credits[i].version));
-        json_object_object_add(e, "license", STR(fxa_credits[i].license));
-        json_object_object_add(e, "usedBy", STR(fxa_credits[i].used_by));
-        json_object_array_add(cr, e);
+    free(a);
+    rest_reply_json(conn, 200, o);
+    return 200;
+}
+
+/* A file or folder name from a request: no path, nothing hidden. */
+static int plain_name(const char *s)
+{
+    return s[0] && s[0] != '.' && !strchr(s, '/') && strlen(s) < 128;
+}
+
+static void lic_path(char *p, size_t n, const char *rel)
+{
+    snprintf(p, n, "%s%s", fxa_root(), rel);
+}
+
+static int send_text(struct mg_connection *conn, const char *name, const char *file)
+{
+    char p[512], dir[300];
+    lic_path(dir, sizeof(dir), LIC_DIR);
+    snprintf(p, sizeof(p), "%s/%s/%s", dir, name, file);
+    struct stat st;
+    FILE *f = NULL;
+    if (!plain_name(name) || !plain_name(file) || !strcmp(file, "recipeinfo") || stat(p, &st) != 0 || !S_ISREG(st.st_mode)
+        || st.st_size > LIC_TEXT_MAX || !(f = fopen(p, "r"))) {
+        rest_reply_error(conn, 404, "no such license text");
+        return 404;
     }
-    json_object_object_add(o, "credits", cr);
+    mg_printf(conn, "HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: %lld\r\n"
+                    "Cache-Control: max-age=3600\r\nConnection: close\r\n\r\n", (long long)st.st_size);
+    char buf[8192];
+    size_t got;
+    while ((got = fread(buf, 1, sizeof(buf), f)) > 0) mg_write(conn, buf, got);
+    fclose(f);
+    return 200;
+}
+
+/* json_object_array_sort comparators: components by "name", file names as strings */
+static int by_name(const void *x, const void *y)
+{
+    struct json_object *na = NULL, *nb = NULL;
+    json_object_object_get_ex(*(struct json_object *const *)x, "name", &na);
+    json_object_object_get_ex(*(struct json_object *const *)y, "name", &nb);
+    return strcasecmp(json_object_get_string(na) ? json_object_get_string(na) : "",
+                      json_object_get_string(nb) ? json_object_get_string(nb) : "");
+}
+
+static int by_text(const void *x, const void *y)
+{
+    return strcmp(json_object_get_string(*(struct json_object *const *)x),
+                  json_object_get_string(*(struct json_object *const *)y));
+}
+
+/* One component per recipe of the manifest; its version and license from the package
+ * of the same name, else the first. */
+static struct json_object *components(void)
+{
+    char p[300], dir[300], line[512], pkg[128] = "", ver[64] = "", rec[128] = "";
+    lic_path(p, sizeof(p), LIC_MANIFEST);
+    lic_path(dir, sizeof(dir), LIC_DIR);
+    struct json_object *byrec = json_object_new_object(), *arr = json_object_new_array();
+    FILE *f = fopen(p, "r");
+    while (f && fgets(line, sizeof(line), f)) {
+        line[strcspn(line, "\r\n")] = '\0';
+        if (!strncmp(line, "PACKAGE NAME: ", 14)) snprintf(pkg, sizeof(pkg), "%s", line + 14);
+        else if (!strncmp(line, "PACKAGE VERSION: ", 17)) snprintf(ver, sizeof(ver), "%s", line + 17);
+        else if (!strncmp(line, "RECIPE NAME: ", 13)) snprintf(rec, sizeof(rec), "%s", line + 13);
+        else if (!strncmp(line, "LICENSE: ", 9) && rec[0]) {
+            struct json_object *e = NULL;
+            bool main_pkg = !strcmp(pkg, rec);
+            if (!json_object_object_get_ex(byrec, rec, &e)) {
+                e = json_object_new_object();
+                json_object_object_add(e, "name", STR(rec));
+                json_object_object_add(byrec, rec, e);
+                json_object_array_add(arr, json_object_get(e));
+                main_pkg = true;                              /* first one counts until the main package */
+            }
+            if (main_pkg) {
+                json_object_object_add(e, "version", STR(ver));
+                json_object_object_add(e, "license", STR(line + 9));
+            }
+            pkg[0] = ver[0] = rec[0] = '\0';
+        }
+    }
+    if (f) fclose(f);
+    size_t n = json_object_array_length(arr);
+    for (size_t i = 0; i < n; i++) {
+        struct json_object *e = json_object_array_get_idx(arr, i), *nm, *files = json_object_new_array();
+        json_object_object_get_ex(e, "name", &nm);
+        char d[600];
+        snprintf(d, sizeof(d), "%s/%s", dir, json_object_get_string(nm));
+        DIR *dd = opendir(d);
+        struct dirent *de;
+        while (dd && (de = readdir(dd)))
+            if (plain_name(de->d_name) && strcmp(de->d_name, "recipeinfo")) json_object_array_add(files, STR(de->d_name));
+        if (dd) closedir(dd);
+        json_object_array_sort(files, by_text);
+        json_object_object_add(e, "files", files);
+    }
+    json_object_array_sort(arr, by_name);
+    json_object_put(byrec);
+    return arr;
+}
+
+static int handle_licenses(struct mg_connection *conn, void *cbdata)
+{
+    (void)cbdata;
+    if (rest_options(conn)) return 204;
+    const struct mg_request_info *ri = mg_get_request_info(conn);
+    char name[160] = "", file[160] = "";
+    if (ri->query_string && mg_get_var(ri->query_string, strlen(ri->query_string), "name", name, sizeof(name)) > 0) {
+        mg_get_var(ri->query_string, strlen(ri->query_string), "file", file, sizeof(file));
+        return send_text(conn, name, file);
+    }
+    fxa_info_t *a = begin(conn);
+    if (!a) return 400;
+    struct json_object *o = json_object_new_object();
+    json_object_object_add(o, "product", STR(a->model_name));
+    json_object_object_add(o, "sourceOfferEmail", OPT(a->source_email));
+    json_object_object_add(o, "components", components());
     free(a);
     rest_reply_json(conn, 200, o);
     return 200;
@@ -95,4 +245,6 @@ static int handle_about(struct mg_connection *conn, void *cbdata)
 void rest_about_register(struct mg_context *ctx)
 {
     mg_set_request_handler(ctx, "/api/system/about", handle_about, NULL);
+    mg_set_request_handler(ctx, "/api/system/diagnostics", handle_diagnostics, NULL);
+    mg_set_request_handler(ctx, "/api/system/licenses", handle_licenses, NULL);
 }

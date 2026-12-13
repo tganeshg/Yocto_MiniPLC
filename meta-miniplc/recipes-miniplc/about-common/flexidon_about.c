@@ -1,7 +1,11 @@
 /* flexidon_about --- see flexidon_about.h. */
 #include "flexidon_about.h"
 
+#include <arpa/inet.h>
+#include <ctype.h>
 #include <dirent.h>
+#include <ifaddrs.h>
+#include <netinet/in.h>
 #include <errno.h>
 #include <signal.h>
 #include <stdio.h>
@@ -10,18 +14,6 @@
 #include <sys/types.h>
 #include <sys/utsname.h>
 #include <unistd.h>
-
-const fxa_credit_t fxa_credits[] = {
-    { "LVGL",       "9.4",    "MIT",                   "display" },
-    { "civetweb",   "1.12",   "MIT",                   "REST server" },
-    { "json-c",     "0.15",   "MIT",                   "settings" },
-    { "libmodbus",  "3.1.7",  "LGPL-2.1+",             "Modbus poller" },
-    { "Mosquitto",  "2.0.20", "EPL-2.0 or EDL-1.0",    "MQTT" },
-    { "Gurux DLMS", "",       "GPL-2.0",               "DLMS poller only" },
-    { "React",      "18",     "MIT",                   "web pages" },
-    { "Bootstrap",  "5.3",    "MIT",                   "web pages" },
-};
-const int fxa_n_credits = (int)(sizeof(fxa_credits) / sizeof(fxa_credits[0]));
 
 static void path(char *p, size_t n, const char *root, const char *rel)
 {
@@ -125,6 +117,52 @@ const char *fxa_root(void)
     return r ? r : "";
 }
 
+/* The product as the customer sees it (ROOT/etc/flexidon-device). */
+static void read_device(const char *root, fxa_info_t *a)
+{
+    char f[256], serial[40] = "", prefix[16] = "";
+    path(f, sizeof(f), root, "/etc/flexidon-device");
+    if (!key_value(f, "MODEL_NAME", a->model_name, sizeof(a->model_name)) || !a->model_name[0])
+        snprintf(a->model_name, sizeof(a->model_name), "%s", a->product);
+    key_value(f, "MODEL", a->model, sizeof(a->model));
+    key_value(f, "HW_REV", a->hw_rev, sizeof(a->hw_rev));
+    key_value(f, "TAGLINE", a->tagline, sizeof(a->tagline));
+    key_value(f, "MANUFACTURER", a->manufacturer, sizeof(a->manufacturer));
+    key_value(f, "SUPPORT_EMAIL", a->support_email, sizeof(a->support_email));
+    key_value(f, "SUPPORT_WEB", a->support_web, sizeof(a->support_web));
+    key_value(f, "SOURCE_OFFER_EMAIL", a->source_email, sizeof(a->source_email));
+    key_value(f, "SERIAL", serial, sizeof(serial));
+    key_value(f, "SERIAL_PREFIX", prefix, sizeof(prefix));
+    if (serial[0]) {
+        snprintf(a->serial, sizeof(a->serial), "%s", serial);
+    } else if (a->board_serial[0]) {                       /* last 8 digits of the board's, upper case */
+        size_t n = strlen(a->board_serial);
+        const char *tail = a->board_serial + (n > 8 ? n - 8 : 0);
+        snprintf(a->serial, sizeof(a->serial), "%s%s%s", prefix, prefix[0] ? "-" : "", tail);
+        for (char *c = a->serial; *c; c++) *c = (char)toupper((unsigned char)*c);
+    }
+}
+
+/* eth0's IPv4 address; under a test ROOT, ROOT/run/flexidon-ip instead. */
+void fxa_read_ip(const char *root, char ip[16])
+{
+    ip[0] = '\0';
+    if (root && root[0]) {
+        char f[256];
+        path(f, sizeof(f), root, "/run/flexidon-ip");
+        first_line(f, ip, 16);
+        return;
+    }
+    struct ifaddrs *ifs = NULL;
+    if (getifaddrs(&ifs) != 0) return;
+    for (struct ifaddrs *i = ifs; i; i = i->ifa_next)
+        if (i->ifa_addr && i->ifa_addr->sa_family == AF_INET && !strcmp(i->ifa_name, "eth0")) {
+            inet_ntop(AF_INET, &((struct sockaddr_in *)(void *)i->ifa_addr)->sin_addr, ip, 16);
+            break;
+        }
+    freeifaddrs(ifs);
+}
+
 void fxa_read(const char *root, fxa_info_t *a)
 {
     memset(a, 0, sizeof(*a));
@@ -167,7 +205,7 @@ void fxa_read(const char *root, fxa_info_t *a)
         key_value(f, "PRETTY_NAME", a->os, sizeof(a->os));
     }
     path(f, sizeof(f), root, "/proc/device-tree/model");
-    first_line(f, a->model, sizeof(a->model));
+    first_line(f, a->board, sizeof(a->board));
     path(f, sizeof(f), root, "/proc/cpuinfo");
     char s[64] = "";
     FILE *c = fopen(f, "r");
@@ -183,7 +221,11 @@ void fxa_read(const char *root, fxa_info_t *a)
     trim(s);
     char *sp = s;
     while (*sp == ' ' || *sp == '\t') sp++;
-    snprintf(a->serial, sizeof(a->serial), "%s", sp);
+    snprintf(a->board_serial, sizeof(a->board_serial), "%s", sp);
     path(f, sizeof(f), root, "/sys/class/net/eth0/address");
     first_line(f, a->mac, sizeof(a->mac));
+    for (char *m = a->mac; *m; m++) *m = (char)toupper((unsigned char)*m);
+    if (a->build_time[0]) snprintf(a->release_date, sizeof(a->release_date), "%.10s", a->build_time);
+    read_device(root, a);
+    fxa_read_ip(root, a->ip);
 }
