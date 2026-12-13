@@ -37,6 +37,7 @@ add_executable(miniplc-hmi
     mqtt_view.c
     mqtt_config.c
     flexidon_logo.c
+    flexidon_about.c
 )
 
 target_include_directories(miniplc-hmi PRIVATE

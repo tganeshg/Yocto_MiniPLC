@@ -8,6 +8,7 @@
 #include "rest_tags.h"
 #include "rest_net.h"
 #include "rest_health.h"
+#include "rest_about.h"
 #include "rest_mqtt.h"
 #include "rest_util.h"
 
@@ -195,8 +196,9 @@ static int handle_status(struct mg_connection *conn, void *cbdata)
         return 405;
     }
 
+    char ver[16];
     struct json_object *o = json_object_new_object();     /* the PLC: GET /api/plc/status */
-    json_object_object_add(o, "fw_version", json_object_new_string(MINIPLC_FW_VERSION));
+    json_object_object_add(o, "fw_version", json_object_new_string(rest_about_version(ver, sizeof(ver))));
     reply_json_obj(conn, 200, o);
     return 200;
 }
@@ -1657,8 +1659,9 @@ static int handle_system_version(struct mg_connection *conn, void *cbdata)
         fclose(f);
     }
 
+    char fw[16];
     struct json_object *o = json_object_new_object();
-    json_object_object_add(o, "firmware", json_object_new_string(MINIPLC_FW_VERSION));
+    json_object_object_add(o, "firmware", json_object_new_string(rest_about_version(fw, sizeof(fw))));
     json_object_object_add(o, "os", json_object_new_string(pretty));
     json_object_object_add(o, "version_id", json_object_new_string(ver));
     reply_json_obj(conn, 200, o);
@@ -1905,6 +1908,7 @@ struct mg_context *rest_api_start(DeviceConfig *cfg)
     mg_set_request_handler(ctx, "/api/system/update/status", handle_update_status, NULL);
     rest_net_register(ctx);
     rest_health_register(ctx);
+    rest_about_register(ctx);
     rest_mqtt_register(ctx);
     mg_set_request_handler(ctx, "/api/hmi/status", handle_hmi_status, NULL);
     mg_set_request_handler(ctx, "/api/hmi/reload", handle_hmi_reload, NULL);

@@ -21,6 +21,7 @@
 #include <mdcu_tag.h>
 #include <mdcu_regmap.h>
 #include "mqtt_view.h"
+#include "flexidon_about.h"
 
 #if LV_USE_STDLIB_MALLOC == LV_STDLIB_BUILTIN && LV_MEM_SIZE < (38ul * 1024ul)
     #error Insufficient memory for lv_demo_widgets. Please set LV_MEM_SIZE to at least 38KB (38ul * 1024ul).
@@ -1092,7 +1093,9 @@ static void settings_create(lv_obj_t *parent)
     set_tile_led(&st_display, COL_ACCENT);
 
     st_logging = create_tile(parent, 0, 1, "LOGGING",  "info",   "/var/log");
-    st_update  = create_tile(parent, 1, 1, "UPDATE",   "v1.0.0", "firmware ota");
+    static fxa_info_t about;                /* the version, as on the About tab */
+    fxa_read(fxa_root(), &about);
+    st_update  = create_tile(parent, 1, 1, "UPDATE", about.version[0] ? about.version : "unknown", "no updates yet");
     st_reboot  = create_tile(parent, 2, 1, "REBOOT",   "Action", "system control");
     set_tile_led(&st_reboot, COL_LED_RED);
 }
@@ -1115,22 +1118,58 @@ static void theme_toggle_event_cb(lv_event_t *e)
     lv_async_call(theme_rebuild_async_cb, NULL);
 }
 
+/* "Raspberry Pi Model B Plus Rev 1.2" -> "RPi B+ 1.2" (the tile is narrow; the web
+ * page shows the full name). */
+static void short_model(const char *m, char *out, size_t n)
+{
+    char t[64];
+    snprintf(t, sizeof(t), "%s", m[0] ? m : "unknown");
+    const char *from[] = { "Raspberry Pi ", "Model ", " Plus", "Rev " };
+    const char *to[]   = { "RPi ",          "",       "+",     ""     };
+    for (size_t i = 0; i < sizeof(from) / sizeof(from[0]); i++) {
+        char *p = strstr(t, from[i]);
+        if (!p) continue;
+        char rest[64];
+        snprintf(rest, sizeof(rest), "%s", p + strlen(from[i]));
+        snprintf(p, sizeof(t) - (size_t)(p - t), "%s%s", to[i], rest);
+    }
+    snprintf(out, n, "%s", t);
+}
+
+/* Same tiles and the same data as the web About page (GET /api/system/about), both
+ * read through flexidon_about. */
 static void about_create(lv_obj_t *parent)
 {
     lv_obj_clear_flag(parent, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_set_style_pad_all(parent, 0, 0);
     lv_obj_set_style_bg_color(parent, COL_BG_SCREEN, 0);
 
-    char ver[32];
-    snprintf(ver, sizeof(ver), "%d.%d.%d", MDCU_MAJOR_VER, MDCU_MINOR_VER, MDCU_BUILD_VER);
+    static fxa_info_t a;                    /* 2 kB: not on the stack */
+    fxa_read(fxa_root(), &a);
+    char v[64], s[96];
 
-    ab_version = create_tile(parent, 0, 0, "VERSION",  ver,       "miniplc-hmi");
-    ab_build   = create_tile(parent, 1, 0, "BUILD",    __DATE__,  __TIME__);
-    ab_kernel  = create_tile(parent, 2, 0, "KERNEL",   "Yocto",   "poky kirkstone");
-    ab_hw      = create_tile(parent, 0, 1, "HARDWARE", "RPi B+",  "ARM1176JZF-S");
-    ab_license = create_tile(parent, 1, 1, "LICENSE",  "MIT",     "open source");
-    ab_credits = create_tile(parent, 2, 1, "CREDITS",  "LVGL 9",  "lvgl.io");
-    set_tile_led(&ab_version, COL_LED_GREEN);
+    snprintf(s, sizeof(s), "%s%s%s", a.product, a.commit[0] ? ", " : "", a.commit);
+    ab_version = create_tile(parent, 0, 0, "VERSION", a.version[0] ? a.version : "unknown", s);
+    set_tile_led(&ab_version, a.release && !a.n_differ ? COL_LED_GREEN : COL_LED_YELLOW);
+
+    snprintf(v, sizeof(v), "%.10s", a.build_time[0] ? a.build_time : "unknown");
+    if (!a.release)        snprintf(s, sizeof(s), "no release file");
+    else if (a.n_differ)   snprintf(s, sizeof(s), "%d part%s changed since", a.n_differ, a.n_differ == 1 ? "" : "s");
+    else                   snprintf(s, sizeof(s), "%d parts, all from this build", a.n_parts);
+    ab_build = create_tile(parent, 1, 0, "BUILD", v, s);
+
+    ab_kernel = create_tile(parent, 2, 0, "KERNEL", a.kernel[0] ? a.kernel : "unknown",
+                            a.realtime ? "Real-time, Yocto kirkstone" : "Yocto kirkstone");
+
+    short_model(a.model, v, sizeof(v));
+    snprintf(s, sizeof(s), "Serial %s", a.serial[0] ? a.serial : "unknown");
+    ab_hw = create_tile(parent, 0, 1, "HARDWARE", v, s);
+
+    ab_license = create_tile(parent, 1, 1, "LICENSE", FXA_LICENSE, FXA_LICENSE_NOTE);
+
+    snprintf(v, sizeof(v), "%d parts", fxa_n_credits);   /* plain ASCII: the font has no middle dot or ellipsis */
+    snprintf(s, sizeof(s), "%s, %s ...", fxa_credits[0].name, fxa_credits[4].name);
+    ab_credits = create_tile(parent, 2, 1, "CREDITS", v, s);
 }
 
 /*****************************

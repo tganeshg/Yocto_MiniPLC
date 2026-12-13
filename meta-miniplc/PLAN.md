@@ -123,6 +123,33 @@ poller stopped); the HMI tiles still have to be looked at on the touchscreen.
 
 ---
 
+## Versions and the About screens (2026-12-13, product version 1.2.0)
+
+- **One product version**, `FLEXIDON_VERSION` in `conf/layer.conf` (now 1.2.0). Raise it for
+  every release and say so in the commit. Each part keeps its own build number (its `PR`).
+- Each of the eight recipes inherits `classes/flexidon-part.bbclass`: it installs
+  `/usr/share/flexidon/parts/<recipe>` (name, version, build, pid files). The image writes
+  `/etc/flexidon-release` (version, build time, commit, the parts as built) with
+  `scripts/flexidon-release.sh`, and installs `os-release`. Parts copied on by hand later
+  show as "changed since"; run the script on the device (ROOT=/) after such a copy if it
+  should count as the release.
+- `recipes-miniplc/about-common/flexidon_about.c` reads all of it for both screens:
+  `GET /api/system/about` (web About page, Overview device card; `/api/system/version` and
+  `/api/status` report the same version) and the display's About tab and Settings version
+  tile. Same six tiles: version, build, kernel, hardware, license, credits; the web page
+  adds the parts (version, build, running) and the open-source list.
+- The made-up device data on the web Overview (model, firmware v0.4.1, serial FX24-000137)
+  is gone. Serial: the Raspberry Pi's own until there is a product serial.
+- Not done: updating the software from the screens (the Settings tile says "no updates yet").
+- Tests: `tests/about/run_host_test.sh` (PC) 19 + 6 checks; on the Pi
+  `tests/about/run_about_api_test.py` 15/15 (read only). Jitter test: probe all loads,
+  worst start 0.16 ms; real plc-runtime 2 minutes, 0.34 ms; 0 missed.
+- On the Pi (copied, no image yet): firmware r18, HMI r28, web r11, the eight part files,
+  the release file and os-release. The other parts' programs are unchanged code and were
+  left running.
+
+---
+
 ## MQTT phase (Docs/design/03-mqtt.md) ✅ DONE & VERIFIED ON THE PI (2026-12-11)
 
 Steps 0-9 built and tested; details per step in the design, §13.

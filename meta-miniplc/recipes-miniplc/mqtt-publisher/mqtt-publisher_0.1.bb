@@ -2,7 +2,7 @@ SUMMARY = "FlexiDon iX MQTT publisher (standalone process)"
 DESCRIPTION = "Publishes tags and registers from the shared pool to an MQTT \
 broker as JSON, periodically or on bit and range triggers (design 03), and as a \
 Sparkplug B edge node (design 04): two services, each with its own broker. The only binary that links libmosquitto; screens read its status from the pool."
-PR = "r9"
+PR = "r10"
 
 LICENSE = "MIT"
 LIC_FILES_CHKSUM = "file://${COMMON_LICENSE_DIR}/MIT;md5=0835ade698e0bcf8506ecda2f7b4f302"
@@ -63,3 +63,9 @@ do_install:append() {
 }
 
 COMPATIBLE_MACHINE = "^rpi$"
+
+# About screens: name and services of this part (classes/flexidon-part.bbclass)
+inherit flexidon-part
+FLEXIDON_PART_NAME = "MQTT JSON / Sparkplug B"
+FLEXIDON_PART_PIDFILES = "/run/mqtt-publisher.pid /run/sparkplug-publisher.pid"
+FLEXIDON_PART_ORDER = "50"

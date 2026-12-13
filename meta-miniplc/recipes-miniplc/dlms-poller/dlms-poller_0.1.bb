@@ -3,7 +3,7 @@ DESCRIPTION = "Polls DLMS/COSEM smart meters and mirrors the values + status \
 into the shared register pool. Runs as its own process so the Gurux.DLMS.c \
 (GPL-2.0) dependency stays isolated from the MIT HMI, which reads the results \
 from the pool and never links Gurux."
-PR = "r4"
+PR = "r5"
 
 # This binary links gurux-dlms (GPL-2.0-only), so the combined work is GPLv2.
 # The recipe/glue here is MIT like the rest of the layer.
@@ -48,3 +48,9 @@ do_install:append() {
 }
 
 COMPATIBLE_MACHINE = "^rpi$"
+
+# About screens: name and services of this part (classes/flexidon-part.bbclass)
+inherit flexidon-part
+FLEXIDON_PART_NAME = "DLMS poller"
+FLEXIDON_PART_PIDFILES = "/run/dlms-poller.pid"
+FLEXIDON_PART_ORDER = "70"

@@ -1,5 +1,5 @@
 SUMMARY = "Mini PLC browser configurator (static Vite build installed under nginx)"
-PR = "r10"
+PR = "r11"
 DESCRIPTION = "Ships pre-built web assets. Regenerate files/web-dist.tar.gz from recipes-miniplc/web (npm ci && npm run build, then tar dist/)."
 HOMEPAGE = "https://github.com/"
 LICENSE = "MIT"
@@ -32,3 +32,9 @@ do_install() {
 }
 
 FILES:${PN} += "${datadir}/nginx/html ${sysconfdir}/nginx/conf.d/miniplc.conf"
+
+# About screens: name and services of this part (classes/flexidon-part.bbclass)
+inherit flexidon-part
+FLEXIDON_PART_NAME = "Web pages"
+FLEXIDON_PART_PIDFILES = ""
+FLEXIDON_PART_ORDER = "40"

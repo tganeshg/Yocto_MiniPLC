@@ -35,7 +35,6 @@
 #define MINIPLC_CHRONY_CONF      "/etc/chrony.conf"
 #define MINIPLC_HMI_DIR          "/var/lib/plc/hmi"
 #define MINIPLC_PROJECT_MANIFEST "/var/lib/plc/hmi/hmi_manifest.json"
-#define MINIPLC_FW_VERSION       "1.1.0"
 #define MINIPLC_HTTP_PORT        "127.0.0.1:5080"
 
 #endif

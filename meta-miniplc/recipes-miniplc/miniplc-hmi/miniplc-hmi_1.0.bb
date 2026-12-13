@@ -1,18 +1,20 @@
 SUMMARY = "MiniPLC LVGL local HMI (framebuffer)"
-PR = "r27"
+PR = "r28"
 LICENSE = "MIT"
 LIC_FILES_CHKSUM = "file://${COMMON_LICENSE_DIR}/MIT;md5=0835ade698e0bcf8506ecda2f7b4f302"
 
 # dlms_config / modbus_config (JSON parsers only) are shared with the pollers.
 # They live in their own dirs so nothing else there (e.g. another
 # CMakeLists.txt) can shadow this recipe's files.
-FILESEXTRAPATHS:prepend := "${THISDIR}/../dlms-common:${THISDIR}/../modbus-common:${THISDIR}/../mqtt-common:"
+FILESEXTRAPATHS:prepend := "${THISDIR}/../dlms-common:${THISDIR}/../modbus-common:${THISDIR}/../mqtt-common:${THISDIR}/../about-common:"
 
 SRC_URI = "file://CMakeLists.txt \
            file://main.c \
            file://menu.c \
            file://menu.h \
            file://flexidon_logo.c \
+           file://flexidon_about.c \
+           file://flexidon_about.h \
            file://modbus_view.c \
            file://modbus_view.h \
            file://modbus_config.c \
@@ -105,3 +107,9 @@ pkg_prerm:${PN}:append() {
 }
 
 COMPATIBLE_MACHINE = "^rpi$"
+
+# About screens: name and services of this part (classes/flexidon-part.bbclass)
+inherit flexidon-part
+FLEXIDON_PART_NAME = "Display (HMI)"
+FLEXIDON_PART_PIDFILES = "/run/miniplc-hmi.pid"
+FLEXIDON_PART_ORDER = "30"

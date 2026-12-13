@@ -28,8 +28,8 @@ fi
 F=(-std=gnu11 -D_GNU_SOURCE -Wall -Wextra -Wno-unused-result -Wno-format-truncation -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=undefined -I"$CACHE/include" -I"$R/libmdcu-pool/files")
 POOL=("$R"/libmdcu-pool/files/mdcu_{pool,tag}.c)
 S="$R/plc-firmware-src"
-gcc "${F[@]}" -I"$S" -I"$CIVET/include" -I"$R/mqtt-common" -I"$R/modbus-common" -I"$R/dlms-common" -I"$R/plc-runtime/files" \
-    -o "$W/plc_firmware" "$S"/plc_main.c "$S"/api/*.c "$S"/config/*.c "$S"/core/*.c "$R/mqtt-common/mqtt_config.c" \
+gcc "${F[@]}" -I"$S" -I"$CIVET/include" -I"$R/about-common" -I"$R/mqtt-common" -I"$R/modbus-common" -I"$R/dlms-common" -I"$R/plc-runtime/files" \
+    -o "$W/plc_firmware" "$S"/plc_main.c "$S"/api/*.c "$S"/config/*.c "$S"/core/*.c "$R/mqtt-common/mqtt_config.c" "$R/about-common/flexidon_about.c" \
     "$R/modbus-common/modbus_config.c" "$R/plc-runtime/files/plc_shm.c" "${POOL[@]}" "$W/civetweb.o" "$CACHE/lib/libjson-c.a" -lpthread -lrt -lm -ldl
 gcc "${F[@]}" -I"$R/mqtt-common" -I"$R/mqtt-publisher/files" -I"$R/driver-common" -I"$MQ/include" -o "$W/mqtt-publisher" \
     "$R"/mqtt-publisher/files/*.c "$R"/mqtt-common/*.c "$R/driver-common/driver_main.c" "${POOL[@]}" "$CACHE/lib/libjson-c.a" \

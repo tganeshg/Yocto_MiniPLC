@@ -10,6 +10,7 @@ import { mqttBadge, spbBadge } from "../domain/mqtt.js";
 import { getTimezone, fmtInZone, zoneOffsetLabel } from "../api/timezone.js";
 import { formatUptime } from "../domain/sysmap.js";
 import { getNetwork, getHealth } from "../api/network.js";
+import { getAbout } from "../api/system.js";
 
 /*
  * Overview --- "Command Center" dashboard.
@@ -17,8 +18,8 @@ import { getNetwork, getHealth } from "../api/network.js";
  * LIVE data (from the SYS register pool via useSystemStatus): CPU temperature,
  * uptime, and the LIVE/STALE/DEMO freshness pill.
  *
- * The blocks below (device identity, CPU load / memory gauges, protocol status,
- * fieldbus interfaces) have no backend feed yet. They render
+ * The device card is LIVE (GET /api/system/about, as on the About page). The blocks
+ * below (CPU load / memory gauges, protocol status, fieldbus interfaces) have no backend feed yet. They render
  * representative PLACEHOLDER values so the layout is complete; wiring each to a
  * real endpoint later is a data-only swap (replace the const with a hook).
  *
@@ -27,7 +28,6 @@ import { getNetwork, getHealth } from "../api/network.js";
  */
 
 // ---- static placeholders (pending firmware / API) ------------------------
-const DEVICE = { model: "FXD-iX-R1", firmware: "v0.4.1", ui: "v0.1.0", serial: "FX24-000137" };
 
 // Modbus, DLMS, MQTT and PLC tiles are LIVE (see useProtocolTiles below). OPC UA
 // remains a placeholder until it has a status feed.
@@ -194,6 +194,8 @@ export default function Overview() {
   const protocols = [...useProtocolTiles(), ...PLACEHOLDER_PROTOCOLS];
   const net = usePoll(getNetwork, 10000);
   const health = usePoll(getHealth, 2000);
+  const about = usePoll(getAbout, 60000).data;
+  const web = about?.parts?.find((p) => p.id === "mini-plc-web");
   // Gauge values only while the device answers; "--" rather than an old number.
   const hl = health.error ? null : health.data;
   const loadPct = hl?.cpuPct ?? null;
@@ -281,13 +283,13 @@ export default function Overview() {
           </div>
           <dl className="ov-kv">
             <dt>Model</dt>
-            <dd>{DEVICE.model}</dd>
-            <dt>Firmware</dt>
-            <dd>{DEVICE.firmware}</dd>
+            <dd>{about?.model || "--"}</dd>
+            <dt>Version</dt>
+            <dd>{about ? `${about.product} ${about.version || ""}` : "--"}</dd>
             <dt>UI</dt>
-            <dd>{DEVICE.ui}</dd>
+            <dd>{web ? `${web.version} ${web.build}` : "--"}</dd>
             <dt>Serial</dt>
-            <dd>{DEVICE.serial}</dd>
+            <dd>{about?.serial || "--"}</dd>
             <dt>Uptime</dt>
             <dd>{status ? formatUptime(status.uptimeSec) : "--"}</dd>
           </dl>

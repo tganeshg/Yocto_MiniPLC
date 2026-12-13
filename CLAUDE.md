@@ -147,6 +147,7 @@ PI_IP=10.42.0.252 meta-miniplc/tests/pool/run_pool_test.sh        # register poo
 meta-miniplc/tests/mqtt/run_host_test.sh                         # MQTT on the PC: JSON + Sparkplug B, TLS, outages, REST with two brokers (bitbake mosquitto-native once; bwrap)
 meta-miniplc/tests/mqtt/host/stack.sh DIR                        # plc-firmware + both MQTT services on the PC, REST on :5080 (web: VITE_API_TARGET=http://127.0.0.1:5080)
 meta-miniplc/tests/hmi/build_shot.sh DIR                         # draw HMI tabs into pictures on the PC
+meta-miniplc/tests/about/run_host_test.sh                        # About data (versions, parts) and GET /api/system/about on the PC
 python3 meta-miniplc/tests/mqtt/run_mqtt_api_test.py             # MQTT REST + TLS on the Pi, test broker on the PC
 python3 meta-miniplc/tests/mqtt/run_mqtt_test.py                 # MQTT end to end on the Pi: PLC + Modbus sim -> broker, with faults
 python3 meta-miniplc/tests/mqtt/run_both_test.py                 # JSON + Sparkplug B at once on the Pi, two brokers; --timing / --gate add the jitter test (stops the PLC program for minutes)
@@ -258,6 +259,15 @@ unlike the rest of the layer — see PLAN.md).
 The Pi is always the CLIENT/MASTER for industrial protocols (it polls field
 devices, never the other way around). Priority order: Modbus TCP first
 (done), then DLMS/COSEM over TCP (done, in `dlms-poller`; see PLAN.md).
+
+### Versions
+
+One product version, `FLEXIDON_VERSION` in `meta-miniplc/conf/layer.conf`: raise it for
+every release. Each product recipe inherits `flexidon-part` (installs
+`/usr/share/flexidon/parts/<recipe>` with its `PR`), and the image writes
+`/etc/flexidon-release` (`scripts/flexidon-release.sh`). Raise a recipe's `PR` whenever it
+changes. Both About screens read these through `recipes-miniplc/about-common/`
+(`GET /api/system/about`, HMI About tab); never type a version into the code.
 
 ### Config persistence
 

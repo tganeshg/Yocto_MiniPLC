@@ -1,10 +1,10 @@
 SUMMARY = "Mini PLC firmware — REST API, tag registry, PLC projects (civetweb)"
-PR = "r17"
+PR = "r18"
 HOMEPAGE = "https://github.com/"
 LICENSE = "MIT"
 LIC_FILES_CHKSUM = "file://${COMMON_LICENSE_DIR}/MIT;md5=0835ade698e0bcf8506ecda2f7b4f302"
 
-FILESEXTRAPATHS:prepend := "${THISDIR}/../plc-firmware-src:${THISDIR}/files:${THISDIR}/../dlms-common:${THISDIR}/../modbus-common:${THISDIR}/../mqtt-common:${THISDIR}/../plc-runtime/files:"
+FILESEXTRAPATHS:prepend := "${THISDIR}/../plc-firmware-src:${THISDIR}/files:${THISDIR}/../dlms-common:${THISDIR}/../modbus-common:${THISDIR}/../mqtt-common:${THISDIR}/../plc-runtime/files:${THISDIR}/../about-common:"
 
 SRC_URI = " \
     file://CMakeLists.txt \
@@ -30,6 +30,10 @@ SRC_URI = " \
     file://api/rest_health.h \
     file://api/rest_mqtt.c \
     file://api/rest_mqtt.h \
+    file://api/rest_about.c \
+    file://api/rest_about.h \
+    file://flexidon_about.c \
+    file://flexidon_about.h \
     file://mqtt_config.c \
     file://mqtt_config.h \
     file://plc_shm.c \
@@ -72,3 +76,9 @@ do_install:append() {
     install -d ${D}${sysconfdir}/init.d
     install -m 0755 ${WORKDIR}/plc-firmware.init ${D}${sysconfdir}/init.d/plc-firmware
 }
+
+# About screens: name and services of this part (classes/flexidon-part.bbclass)
+inherit flexidon-part
+FLEXIDON_PART_NAME = "Firmware (REST, tags)"
+FLEXIDON_PART_PIDFILES = "/run/plc_firmware.pid"
+FLEXIDON_PART_ORDER = "10"

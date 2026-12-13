@@ -23,6 +23,8 @@ add_executable(plc_firmware
     api/rest_net.c
     api/rest_health.c
     api/rest_mqtt.c
+    api/rest_about.c
+    flexidon_about.c
     mqtt_config.c
     plc_shm.c
     config/device_config.c

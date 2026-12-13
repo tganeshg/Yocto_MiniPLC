@@ -1,7 +1,7 @@
 SUMMARY = "FlexiDon iX Modbus master (standalone process)"
 DESCRIPTION = "Polls Modbus TCP / RTU devices and stores the values as tags, \
 plus link status, in the shared register pool."
-PR = "r1"
+PR = "r2"
 LICENSE = "MIT"
 LIC_FILES_CHKSUM = "file://${COMMON_LICENSE_DIR}/MIT;md5=0835ade698e0bcf8506ecda2f7b4f302"
 
@@ -42,3 +42,9 @@ do_install:append() {
 }
 
 COMPATIBLE_MACHINE = "^rpi$"
+
+# About screens: name and services of this part (classes/flexidon-part.bbclass)
+inherit flexidon-part
+FLEXIDON_PART_NAME = "Modbus poller"
+FLEXIDON_PART_PIDFILES = "/run/modbus-poller.pid"
+FLEXIDON_PART_ORDER = "60"

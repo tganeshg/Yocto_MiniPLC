@@ -9,6 +9,7 @@ import MqttSparkplug from "./pages/MqttSparkplug.jsx";
 import Status from "./pages/Status.jsx";
 import Tags from "./pages/Tags.jsx";
 import Settings from "./pages/Settings.jsx";
+import About from "./pages/About.jsx";
 import Placeholder from "./pages/Placeholder.jsx";
 import { NAV_LEAVES } from "./layout/navModel.js";
 
@@ -27,6 +28,7 @@ const PAGES = {
   "/tags": <Tags />,
   "/plc": <Suspense fallback={<div className="text-secondary small">Loading…</div>}><Plc /></Suspense>,
   "/settings": <Settings />,
+  "/about": <About />,
 };
 
 /*

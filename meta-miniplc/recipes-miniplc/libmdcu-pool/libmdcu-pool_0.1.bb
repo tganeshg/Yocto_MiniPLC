@@ -4,7 +4,7 @@ accessors (bit, u8/i8, u16/i16, u32/i32, u64/i64, f32, f64). Used by \
 miniplc-hmi, plc-firmware, and protocol pollers as the single source of truth."
 LICENSE = "MIT"
 LIC_FILES_CHKSUM = "file://${COMMON_LICENSE_DIR}/MIT;md5=0835ade698e0bcf8506ecda2f7b4f302"
-PR = "r8"
+PR = "r9"
 
 SRC_URI = "file://Makefile \
            file://mdcu_pool.c \
@@ -44,3 +44,9 @@ FILES:${PN}-dev = "${includedir}/mdcu_pool.h \
                    ${libdir}/pkgconfig/mdcu-pool.pc"
 
 COMPATIBLE_MACHINE = "^rpi$"
+
+# About screens: name and services of this part (classes/flexidon-part.bbclass)
+inherit flexidon-part
+FLEXIDON_PART_NAME = "Register pool library"
+FLEXIDON_PART_PIDFILES = ""
+FLEXIDON_PART_ORDER = "80"

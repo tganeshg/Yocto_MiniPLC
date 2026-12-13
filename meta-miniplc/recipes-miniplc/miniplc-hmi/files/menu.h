@@ -24,9 +24,6 @@
 /*********************
  *      DEFINES
  *********************/
-#define MDCU_MAJOR_VER  1
-#define MDCU_MINOR_VER  0
-#define MDCU_BUILD_VER  0
 
 /**********************
  *      MACROS
