@@ -14,8 +14,11 @@
  *   { "enabled", "host", "port", "clientId", "username", "password",
  *     "keepAliveSec", "tls": { "enabled", "verifyServer" }, ...
  * Sparkplug B (/etc/plc/sparkplug.json) adds:
- *     "groupId", "edgeNodeId", "primaryHostId", "groups": [...], "minIntervalMs",
- *     "deadbands": { tag: number } }
+ *     "groupId", "edgeNodeId", "primaryHostId",
+ *     "rules": [ the same four methods as JSON, without "topic" and without
+ *                "data.registers" (Sparkplug B sends tags); data.tags may also be "*",
+ *                every tag. No "rules": one rule "changes", periodic every 1 s on
+ *                the clock, "*". ] }
  * JSON (/etc/plc/mqtt.json) adds:
  *     "qos", "baseTopic",
  *     "rules": [ { "name", "enabled", "topic", "method",
@@ -71,10 +74,8 @@
 #define MQC_NAME_LEN         33      /* rule name, 32 + NUL */
 #define MQC_TAG_LEN          64      /* = MDCU_TAG_ID_LEN */
 #define MQC_SPB_ID_LEN       65      /* group, edge node, primary host id: 64 + NUL */
-#define MQC_SPB_MAX_GROUPS   32
-#define MQC_SPB_MAX_DEADBANDS 64
 #define MQC_SPB_DEFAULT_GROUP "flexidon"
-#define MQC_SPB_MIN_INTERVAL_MS 1000
+#define MQC_SPB_DEFAULT_RULE  "changes"   /* no "rules" in the file: periodic 1 s, every tag */
 
 typedef enum { MQC_KIND_JSON = 0, MQC_KIND_SPB } mqc_kind_t;
 typedef enum { MQC_PERIODIC = 0, MQC_BIT, MQC_LEAVE_RANGE, MQC_ENTER_RANGE } mqc_method_t;
@@ -131,14 +132,8 @@ typedef struct {
         char     group_id[MQC_SPB_ID_LEN];      /* default MQC_SPB_DEFAULT_GROUP */
         char     edge_node_id[MQC_SPB_ID_LEN];  /* "" = flexidon-<last 6 of MAC> */
         char     primary_host_id[MQC_SPB_ID_LEN]; /* "" = none */
-        bool     has_groups;                    /* false: every tag group except mqtt */
-        char     groups[MQC_SPB_MAX_GROUPS][MQC_TAG_LEN];
-        uint32_t n_groups;
-        uint32_t min_interval_ms;
-        struct { char tag[MQC_TAG_LEN]; double value; } deadbands[MQC_SPB_MAX_DEADBANDS];
-        uint32_t n_deadbands;
     } spb;
-    /* MQC_KIND_JSON only */
+    /* publish rules: JSON, or Sparkplug B (no topic, tags only) */
     mqc_rule_t rules[MQC_MAX_RULES];
     uint32_t   n_rules;
 } mqc_config_t;
@@ -176,10 +171,6 @@ void mqc_tls_path(const mqc_config_t *c, const char *name, char *out, size_t n);
 bool mqc_same_client(const mqc_config_t *a, const mqc_config_t *b);
 /* Sparkplug edge node id in use (design 04 §5). */
 void mqc_spb_edge_node_id(const mqc_config_t *c, char *out, size_t n);
-/* Is this tag group published over Sparkplug? (never "mqtt" by default) */
-bool mqc_spb_group_on(const mqc_config_t *c, const char *group);
-/* Deadband for a tag, 0 if none. */
-double mqc_spb_deadband(const mqc_config_t *c, const char *tag_id);
 void mqc_base_topic(const mqc_config_t *c, char *out, size_t n);
 /* Full topic of a rule: <base>/<topic> or <base>/data/<name>. */
 void mqc_rule_topic(const mqc_config_t *c, const mqc_rule_t *r, char *out, size_t n);
@@ -188,7 +179,7 @@ void mqc_rule_topic(const mqc_config_t *c, const mqc_rule_t *r, char *out, size_
  * Replaces the rules; at most MQC_MAX_RULES groups are taken. */
 void mqc_default_rules(mqc_config_t *c, const char *const *groups, uint32_t n_groups);
 
-/* True if the tag id matches the item ("meter1.*" or an exact id). */
+/* True if the tag id matches the item ("*", "meter1.*" or an exact id). */
 bool mqc_tag_item_matches(const char *item, const char *tag_id);
 
 const char *mqc_method_name(mqc_method_t m);

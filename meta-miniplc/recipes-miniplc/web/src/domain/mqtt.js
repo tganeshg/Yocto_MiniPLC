@@ -59,7 +59,8 @@ export function ruleSummary(r) {
 export function dataSummary(r) {
   const t = r.data?.tags?.length || 0, g = r.data?.registers?.length || 0;
   const parts = [];
-  if (t) parts.push(r.data.tags.length <= 2 ? r.data.tags.join(", ") : `${t} tag items`);
+  if (r.data?.tags?.includes("*")) parts.push("all tags");
+  else if (t) parts.push(r.data.tags.length <= 2 ? r.data.tags.join(", ") : `${t} tag items`);
   if (g) parts.push(`${g} register range${g === 1 ? "" : "s"}`);
   return parts.join(" + ") || "nothing";
 }
@@ -160,19 +161,20 @@ export function spbBadge(st) {
 
 export const SPB_NODE_GROUPS = ["sys", "io", "plc"];
 
-/** Is a tag group published over Sparkplug with these settings? */
-export const spbGroupOn = (spb, g) => (spb?.groups ? spb.groups.includes(g) : g !== "mqtt");
-
 /**
  * What a Sparkplug host will see, from the tags there are now (the device does the
  * same from its tag table): { node: [metric names], devices: [{ name, metrics }] }.
  */
+const itemMatches = (item, id) => item === "*" || (item.endsWith(".*") ? id.startsWith(item.slice(0, -1)) : item === id);
+
+/** The births as the publisher makes them: the tags of the enabled rules. */
 export function spbPreview(spb, tags) {
   const node = [], devs = new Map();
+  const items = (spb?.rules || []).filter((r) => r.enabled).flatMap((r) => r.data?.tags || []);
   for (const t of tags || []) {
     const dot = t.id.indexOf(".");
     const g = dot < 0 ? t.id : t.id.slice(0, dot);
-    if (!spbGroupOn(spb, g)) continue;
+    if (!items.some((x) => itemMatches(x, t.id))) continue;
     const isNode = dot < 0 || SPB_NODE_GROUPS.includes(g);
     const base = (isNode ? t.id : t.id.slice(dot + 1)).replaceAll(".", "/");
     const names = t.count > 1 ? Array.from({ length: t.count }, (_, i) => `${base}/${i}`) : [base];
@@ -183,4 +185,20 @@ export function spbPreview(spb, tags) {
     }
   }
   return { node, devices: [...devs].map(([name, metrics]) => ({ name, metrics })) };
+}
+
+// ---- Sparkplug B publish rules (design 04 §7.3) ------------------------------------
+// The four JSON methods (METHODS, ruleSummary, ruleProblems), without a topic and
+// without registers: Sparkplug B sends tags.
+
+/** A new Sparkplug rule: blankRule without topic and registers. */
+export function spbBlankRule(method, name) {
+  const { topic, ...r } = blankRule(method, name);
+  return { ...r, data: { tags: [] } };
+}
+
+/** cleanRule without topic and registers. */
+export function spbCleanRule(r) {
+  const { topic, ...out } = cleanRule(r);
+  return { ...out, data: { tags: out.data.tags } };
 }

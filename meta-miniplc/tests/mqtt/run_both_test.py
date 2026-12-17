@@ -210,7 +210,7 @@ def end_to_end(u, sim, host):
                    "data": {"tags": ["sys.*", "io.*", "plc.*", "modbus1.*"], "registers": [{"start": 0, "count": 256}]}} for k in range(6)]})
     check(code == 200, "JSON settings saved", (code, r))
     code, r = call("POST", "/config/sparkplug", {
-        "enabled": True, "host": host, "port": S.port, "keepAliveSec": 5, "groupId": G, "edgeNodeId": N, "minIntervalMs": 100})
+        "enabled": True, "host": host, "port": S.port, "keepAliveSec": 5, "groupId": G, "edgeNodeId": N})   # no rules: the default, periodic 1 s, every tag
     check(code == 200, "Sparkplug settings saved", (code, r))
     ok = wait(lambda: st("mqtt")["state"] == "connected" and st("sparkplug")["state"] == "online", 30)
     if not check(ok, "JSON connected, Sparkplug online", (st("mqtt"), st("sparkplug"))):
@@ -347,7 +347,7 @@ def gate(host):
     for which, b in (("mqtt", J), ("sparkplug", S)):
         cfg = call("GET", f"/config/{which}")[1]
         keep = {k: cfg[k] for k in ("enabled", "host", "clientId", "username", "keepAliveSec", "qos", "baseTopic", "rules", "groupId",
-                                    "edgeNodeId", "primaryHostId", "minIntervalMs", "deadbands") if k in cfg}
+                                    "edgeNodeId", "primaryHostId") if k in cfg}
         code, r = call("POST", f"/config/{which}", dict(keep, port=b.tls, tls={"enabled": True, "verifyServer": True}, tlsFiles={"ca": ca}))
         check(code == 200, f"{which}: TLS settings saved", (code, r))
     both = lambda: st("mqtt")["state"] == "connected" and st("sparkplug")["state"] == "online"  # noqa: E731

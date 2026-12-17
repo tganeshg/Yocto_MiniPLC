@@ -37,6 +37,12 @@ typedef struct {
     char         node[MQC_SPB_ID_LEN];
     char         group[MQC_SPB_ID_LEN];
     char         client_id[MQC_ID_LEN + 8];
+    uint32_t     n_rules;          /* publish rules, in the order of the settings */
+    struct {
+        uint64_t fired;            /* DATA ticks with tags of this rule */
+        int64_t  last_ms;          /* wall clock of the last, 0 = none */
+        uint32_t metrics;          /* metrics in this rule */
+    } rules[MQC_MAX_RULES];
 } spn_status_t;
 
 typedef struct spn spn_t;

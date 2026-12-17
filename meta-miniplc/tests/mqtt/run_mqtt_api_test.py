@@ -313,14 +313,14 @@ try:
 
     print("== Sparkplug B at the same time, its own settings (design 04)")
     code, g = call("/config/sparkplug")
-    check(code == 200 and not g["saved"] and not g["enabled"] and g["defaults"]["clientId"].endswith("-spb") and "sys" in g["tagGroups"]
-          and "mqtt" not in g["tagGroups"], "not set up, defaults, tag groups", g.get("defaults"))
+    check(code == 200 and not g["saved"] and not g["enabled"] and g["defaults"]["clientId"].endswith("-spb")
+          and [r["data"]["tags"] for r in g["rules"]] == [["*"]], "not set up, defaults, the default rule (every tag)", g.get("defaults"))
     call("/config/mqtt", dict(good, username="", password=""))
     js = wait_state("connected", 20)
     spb = {"enabled": True, "host": HOST, "port": TLS_PORT, "clientId": "fxapi-spb", "tls": {"enabled": True, "verifyServer": True},
            "groupId": "fxapi", "edgeNodeId": "pi", "username": "u2", "password": "spb-pw", "tlsFiles": {"ca": PEM("good-ca.pem")}}
-    for change, field in (({"host": ""}, "host"), ({"groupId": "a/b"}, "groupId"), ({"minIntervalMs": 50}, "minIntervalMs"),
-                          ({"deadbands": {"sys.cpu_temp": -1}}, "deadbands.sys.cpu_temp"),
+    for change, field in (({"host": ""}, "host"), ({"groupId": "a/b"}, "groupId"), ({"rules": []}, "rules"),
+                          ({"rules": [{"name": "d", "method": "deadband", "data": {"tags": ["*"]}}]}, "rules[0].method"),
                           ({"port": PORT, "tls": {"enabled": False}, "clientId": "fxapi-pi"}, "clientId: JSON")):
         code, r = call("/config/sparkplug", dict(spb, **change))
         check(code == 400 and (r or {}).get("error", "").startswith(field), f"{change} -> 400 \"{(r or {}).get('error')}\"")

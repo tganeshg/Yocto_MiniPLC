@@ -214,6 +214,7 @@ modbus-poller (own process) polls Modbus devices -> tags + MDCU_SYS_MBM_* status
 mqtt-publisher (own process) tags + registers -> broker (JSON, 4 rule methods, 1024 buffered)
   └─ status -> MDCU_SYS_MQT_* + mqtt.* tags + /run/mqtt-publisher.json; read only on HMI IoT tab
 mqtt-publisher --sparkplug (own process, init script sparkplug-publisher) tags -> its own broker (design 04)
+  └─ DATA by publish rules: the four JSON methods (no rules: periodic 1 s, every tag); births carry only the rules' tags
   └─ status -> MDCU_SYS_SPB_* + mqtt.spb_* tags + /run/sparkplug-publisher.json
 
 sensor-reader (own process, normal priority) DHT11 -> io.temp1 / io.rh1 (pool 5100, 5101, tenths)

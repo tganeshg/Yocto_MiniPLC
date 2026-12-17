@@ -17,8 +17,8 @@
  *                                  rules: [{ name, enabled, topic, fired, suppressed,
  *                                  lastFiredMs, tags }] }
  *   GET/POST /api/config/sparkplug   the same broker fields, then groupId, edgeNodeId,
- *                                  primaryHostId, groups, minIntervalMs, deadbands;
- *                                  GET adds `defaults` and `tagGroups` (there now)
+ *                                  primaryHostId, rules (the four JSON methods, any tag of the pool);
+ *                                  GET adds `defaults`
  *   GET  /api/config/sparkplug/status  as above without rules, state also "online" |
  *                                  "waiting for host"; groupId, edgeNodeId, bdSeq,
  *                                  metrics, devices, births, rebirths, lastBirthMs,

@@ -170,7 +170,6 @@ static struct json_object *defaults_json(const svc_t *v)
         mqc_spb_edge_node_id(&t, b, sizeof(b));
         json_object_object_add(d, "edgeNodeId", json_object_new_string(b));
         json_object_object_add(d, "groupId", json_object_new_string(MQC_SPB_DEFAULT_GROUP));
-        json_object_object_add(d, "minIntervalMs", json_object_new_int(MQC_SPB_MIN_INTERVAL_MS));
     }
     mqc_client_id(&t, b, sizeof(b));
     json_object_object_add(d, "clientId", json_object_new_string(b));
@@ -185,7 +184,7 @@ static int get_settings(struct mg_connection *conn, const svc_t *v)
         v->defaults(&s_cfg);       /* a hand-edited file the publisher refuses: show it as off with the reason */
     else
         err[0] = 0;
-    struct json_object *lim = json_object_new_object(), *tg = NULL;
+    struct json_object *lim = json_object_new_object();
     json_object_object_add(lim, "buffer", json_object_new_int(1024));
     if (v->kind == MQC_KIND_JSON) {
         if (!saved) {                               /* §6.5: suggest one rule per group */
@@ -201,14 +200,8 @@ static int get_settings(struct mg_connection *conn, const svc_t *v)
         json_object_object_add(lim, "registers", json_object_new_int(MQC_MAX_REGS));
         json_object_object_add(lim, "periodMinSec", json_object_new_int(MQC_PERIOD_MIN_S));
         json_object_object_add(lim, "periodMaxSec", json_object_new_int(MQC_PERIOD_MAX_S));
-    } else {
-        static char groups[MQC_SPB_MAX_GROUPS][MQC_TAG_LEN];
-        uint32_t n = tag_groups(groups, MQC_SPB_MAX_GROUPS);
-        tg = json_object_new_array();
-        for (uint32_t i = 0; i < n; i++) json_object_array_add(tg, json_object_new_string(groups[i]));
     }
     struct json_object *o = mqc_to_json(&s_cfg, false);
-    if (tg) json_object_object_add(o, "tagGroups", tg);
     json_object_object_add(o, "defaults", defaults_json(v));
     json_object_object_add(o, "tlsFiles", tls_files_json(v));
     json_object_object_add(o, "saved", json_object_new_boolean(saved));

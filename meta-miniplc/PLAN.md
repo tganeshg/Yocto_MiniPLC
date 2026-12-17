@@ -288,8 +288,18 @@ Steps 0-9 built and tested; details per step in the design, §13.
   and status: `mqtt-publisher` (JSON) and `sparkplug-publisher` (`mqtt-publisher
   --sparkplug`). Saving one never disturbs the other. Settings `/etc/plc/sparkplug.json`
   (0600), TLS files `/etc/plc/sparkplug/`, status `MDCU_SYS_SPB_*` and `mqtt.spb_*`.
-- **Edge node:** births with type, unit and quality, changes only, will, rebirth command,
-  primary host, backlog marked historical. No writes from the host.
+- **Edge node:** births with type, unit and quality, will, rebirth command, primary host,
+  backlog marked historical. No writes from the host.
+- **Publish rules (2026-12-17, user's change of decision 4):** up to 16 rules with exactly
+  the four JSON methods (periodic, trigger bit, value leaves / enters a range), the same
+  parser and editor as JSON, tags only (`"*"`, `group.*`, ids); when a rule fires its tags
+  go out as they are now, changed or not. No deadband and no minimum interval any more.
+  Settings without rules get rule `changes`, periodic 1 s on the clock, every tag.
+  Births carry only the tags of the enabled rules; any tag of the pool can be chosen (the
+  Tag groups setting is gone). DATA metrics carry their datatype: Ignition's MQTT Engine
+  dropped DATA without it, so its tags only changed on a rebirth.
+  Per-rule counts in the status.
+  Versions: mqtt-publisher r11, plc-firmware r23, miniplc-hmi r32, mini-plc-web r14.
 - **REST** `/api/config/sparkplug`; **web** IoT Protocols > MQTT > JSON / Sparkplug B;
   **HMI** IoT tab, top row JSON, bottom row Sparkplug B.
 - **Versions:** mqtt-publisher r9 (0.11.0), plc-firmware r17, miniplc-hmi r27, mini-plc-web r10.

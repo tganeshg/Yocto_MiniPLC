@@ -7,8 +7,9 @@ the test broker, with the test pool played by pool_tool, read with spb_decode.py
 
 3 session: NBIRTH / DBIRTH (types, values, units, Documentation, Quality, aliases,
   seq, bdSeq), the bdSeq file, NDEATH as the will (kill -9) and on a clean stop.
-4 by exception: alias-only DATA, no datatype, the min interval (latest wins),
-  deadband, quality bad / back / stale.
+4 DATA by a periodic rule (every 1 s on the clock, as the default rule; the test's
+  groups, not mqtt.*): DATA with alias and datatype (no name) for every metric, changed or not;
+  quality bad / back / stale.
 5 rebirth on NCMD (by name, by alias, at most once per 5 s), other commands
   ignored, a new tag -> new births, a removed device -> DDEATH.
 6 outage: births first, then the backlog marked historical with its own
@@ -208,7 +209,10 @@ pub = None
 
 def config(**spb):
     return dict({"enabled": True, "host": "127.0.0.1", "port": PORT, "clientId": "fxspb", "keepAliveSec": 5,
-                 "groupId": G, "edgeNodeId": N, "minIntervalMs": 500, "deadbands": {"modbus1.temp": 1.0}}, **spb)
+                 "groupId": G, "edgeNodeId": N,
+                 # periodic 1 s on the clock, as the default rule, without the publisher's own mqtt.* tags
+                 "rules": [{"name": "all", "method": "periodic", "periodSec": 1,
+                            "data": {"tags": ["sys.*", "io.*", "plc.*", "meter1.*", "modbus1.*"]}}]}, **spb)
 
 
 def start(cfg):
@@ -311,72 +315,63 @@ time.sleep(0.6)
 st = status()
 sp = st
 check(sp.get("state") == "online" and sp.get("bdSeq") == 0 and sp.get("metrics") == 10 and sp.get("devices") == 2
-      and sp.get("clientId") == "fxspb" and "rules" not in st, "status file: online, bdSeq 0, 10 metrics, 2 devices",
+      and sp.get("clientId") == "fxspb" and [r["name"] for r in st.get("rules", [])] == ["all"],
+      "status file: online, bdSeq 0, 10 metrics, 2 devices, rule all",
       sp)
 rg = spb_regs()
 check(rg["flags"] & 3 == 3 and rg["connected"] == 1 and rg["metrics"] == 10 and rg["devices"] == 2 and rg["bdseq"] == 0,
       "pool SYS+80..: enabled, connected, 10 metrics, 2 devices", rg)
 check(open(BDSEQ).read().strip() == "0", "bdSeq file says 0")
 
-print("== step 4: by exception")
+print("== step 4: DATA by a periodic rule, 1 s on the clock")
+rule0 = status().get("rules", [{}])[0]
+check(rule0.get("method") == "periodic", "the rule is periodic", rule0)
+
+
+def named(z):
+    return {ALIAS.get(x.get("alias"), ("", "?"))[1]: x for x in z[2]["metrics"]}
+
+
 i1 = mark()
-time.sleep(1.2)
-check(not since(i1, "NDATA") and not since(i1, "DDATA"), "nothing changes: no DATA")
-pool("set modbus1.level 60")
-dd = wait(i1, "DDATA")
-p = dd[0][2] if dd else {"metrics": []}
-lv = p["metrics"][0] if p["metrics"] else {}
-check(len(dd) == 1 and dd[0][1] == f"{T}/DDATA/{N}/modbus1" and len(p["metrics"]) == 1, "one DDATA for modbus1 with one metric",
-      [x[1] for x in dd])
-check("name" not in lv and ALIAS.get(lv.get("alias"), ("", ""))[1] == "level" and "datatype" not in lv and lv.get("value") == 60,
-      "alias only, no datatype, value 60", lv)
-check("properties" not in lv and lv.get("timestamp", 0) > 1.7e12, "no properties while good, timestamp")
-check(p.get("seq") == 3, "seq 3 (after NBIRTH 0, DBIRTH 1 and 2)", p.get("seq"))
+time.sleep(2.3)
+nd, dm = since(i1, "NDATA"), [z for z in since(i1, "DDATA") if z[1] == f"{T}/DDATA/{N}/modbus1"]
+node_tags = sorted(nm for a, (dev, nm, _) in ALIAS.items() if dev == "" and not nm.startswith("Node Control"))
+check(2 <= len(nd) <= 3 and all(sorted(named(z)) == node_tags for z in nd), "NDATA every second with every node metric",
+      [sorted(named(z)) for z in nd])
+check(2 <= len(dm) <= 3 and all(sorted(named(z)) == ["level", "status", "temp"] for z in dm),
+      "DDATA modbus1 every second with level, status, temp, unchanged", [sorted(named(z)) for z in dm])
+x = named(dm[0]).get("level", {}) if dm else {}
+check("name" not in x and x.get("datatype") == 2 and x.get("value") == 50 and "properties" not in x and x.get("timestamp", 0) > 1.7e12,
+      "alias and datatype (Ignition needs it), no name, no properties while good, value 50, timestamp", x)
+check(all(z[2].get("timestamp", 0) % 1000 < 300 for z in nd), "on the clock: just after each full second",
+      [z[2].get("timestamp", 0) % 1000 for z in nd])
 i2 = mark()
+pool("set modbus1.level 60")
 pool("set io.di1 1")
-nd = wait(i2, "NDATA")
-check(len(nd) == 1 and nd[0][2]["metrics"][0].get("value") is True and nd[0][2].get("seq") == 4, "io.di1 -> NDATA true, seq 4",
-      nd and nd[0][2])
-time.sleep(0.6)
-i3 = mark()
-for k in (61, 62, 63):
-    pool(f"set modbus1.level {k}")
-    time.sleep(0.03)
-time.sleep(0.05)
-pool("set modbus1.level 64")
-time.sleep(1.3)
-vals = [x[2]["metrics"][0]["value"] for x in since(i3, "DDATA")]
-check(vals and vals[-1] == 64 and len(vals) <= 2, f"four changes within 0.2 s: {len(vals)} DDATA, the latest wins ({vals})")
-i4 = mark()
-pool("set modbus1.temp " + f32_words(22.0))
-time.sleep(1.0)
-check(not since(i4, "DDATA"), "temp 21.5 -> 22.0 within the deadband 1.0: nothing")
-pool("set modbus1.temp " + f32_words(23.0))
-dd = wait(i4, "DDATA")
-check(dd and dd[0][2]["metrics"][0].get("value") == 23.0, "temp 23.0 (1.5 from what the host has): sent", dd and dd[0][2])
+time.sleep(1.2)
+dd = [named(z)["level"].get("value") for z in since(i2, "DDATA") if z[1] == f"{T}/DDATA/{N}/modbus1"]
+check(dd and dd[-1] == 60 and dd.count(50) <= 1, "level 60: in the next DDATA", dd)
 time.sleep(0.6)
 i5 = mark()
 pool("fail modbus1.level 1")
-dd = wait(i5, "DDATA")
-x = dd[0][2]["metrics"][0] if dd else {}
-check(x.get("value") == 64 and props(x) == {"Quality": 0}, "level fails: Quality 0 with the last value", x)
-time.sleep(1.2)
-pool("fail modbus1.level 1")
-time.sleep(0.8)
-check(len(since(i5, "DDATA")) == 1, "still bad: not sent again")
+time.sleep(2.4)
+dd = [named(z)["level"] for z in since(i5, "DDATA") if z[1] == f"{T}/DDATA/{N}/modbus1"]
+check(len(dd) >= 2 and all(x.get("value") == 60 and props(x) == {"Quality": 0} for x in dd[-2:]),
+      "level fails: Quality 0 with the last value, every period while bad", dd)
 i6 = mark()
 pool("set modbus1.level 80")
-dd = wait(i6, "DDATA")
-x = dd[0][2]["metrics"][0] if dd else {}
-check(x.get("value") == 80 and props(x) == {"Quality": 192}, "good again: value 80, Quality 192", x)
+time.sleep(1.2)
+dd = [named(z)["level"] for z in since(i6, "DDATA") if z[1] == f"{T}/DDATA/{N}/modbus1"]
+check(dd and dd[-1].get("value") == 80 and [props(x) for x in dd if x.get("value") == 80][0] == {"Quality": 192},
+      "good again: value 80 with Quality 192", dd)
 i7 = mark()
 keep["voltage"] = None
 time.sleep(0.6)
 pool("set meter1.voltage " + f32_words(231.0))
-time.sleep(2.6)                                     # voltage stale_ms 2000
-got = [y for z in since(i7, "DDATA") for y in z[2]["metrics"]]
-check(len(got) == 2 and got[0].get("value") == 231.0 and props(got[1]) == {"Quality": 0} and got[1].get("value") == 231.0,
-      "voltage 231.0, then stale after 2 s: Quality 0 (stale is sent as bad, §6)", got)
+time.sleep(3.2)                                     # voltage stale_ms 2000
+got = [named(z)["voltage"] for z in since(i7, "DDATA") if z[1] == f"{T}/DDATA/{N}/meter1"]
+check(any(x.get("value") == 231.0 and "properties" not in x for x in got) and props(got[-1]) == {"Quality": 0}
+      and got[-1].get("value") == 231.0, "voltage 231.0, then stale after 2 s: Quality 0 (stale is sent as bad, §6)", got)
 seqs = [z[2].get("seq") for z in since(i0) if z[1].split("/")[2] in ("NBIRTH", "DBIRTH", "NDATA", "DDATA")]
 check(seqs == list(range(len(seqs))), f"seq 0..{len(seqs) - 1} without a gap", seqs)
 
@@ -486,16 +481,21 @@ for k in range(3):
     pool("set plc.arr %d 2 3" % (20 + k))
     time.sleep(0.6)
 b_before = status()["buffered"]
+t_change = time.time()
 pool("unit meter1.voltage kV")
-time.sleep(0.5)
-st = status()
-check(b_before >= 3 and st["buffered"] == 0 and st["dropped"] >= b_before, f"tag list changed: {b_before} dropped", st)
+for _ in range(20):                                  # the status file is written every 0.5 s
+    time.sleep(0.1)
+    st = status()
+    if st["dropped"]:
+        break
+check(b_before >= 3 and st["dropped"] >= b_before, f"tag list changed: {st['dropped']} dropped", st)
 i17 = mark()
 broker_start()
 nb = wait(i17, "NBIRTH", timeout=70)
 time.sleep(1.5)
-check(nb and not [z for z in since(i17, "NDATA") if any(x.get("is_historical") for x in z[2]["metrics"])],
-      "after: births, no old backlog")
+old = [z[2]["timestamp"] for z in since(i17, "NDATA")                # when the DATA was made
+       if any(x.get("is_historical") for x in z[2]["metrics"]) and z[2]["timestamp"] / 1000 < t_change]
+check(nb and not old, "after: births, nothing from before the tag change (only what was read since)", old)
 stop()
 
 print("== step 7: primary host")
@@ -600,7 +600,7 @@ check(js["pid"] and st["connects"] == status()["connects"], "and did not reconne
 n0, jpid = js["buffered"], js["pid"]
 i23 = mark()
 stop()
-start(config(minIntervalMs=600))            # what a save on the Sparkplug page does
+start(config(keepAliveSec=6))              # what a save on the Sparkplug page does
 nb = wait(i23, "NBIRTH")
 wait_state("online")
 js = jstatus()

@@ -2,6 +2,8 @@
 #define _GNU_SOURCE
 #include "spb_node.h"
 #include "spb_encode.h"
+#include "mqtt_rules.h"
+#include "mqtt_source.h"
 
 #include <mdcu_tag.h>
 #include <json-c/json.h>
@@ -32,7 +34,8 @@ typedef struct {
     uint64_t        alias;
     char            unit[MDCU_TAG_UNIT_LEN];
     char            doc[MDCU_TAG_LABEL_LEN];
-    double          db;
+    uint16_t        rules;          /* bit i: in enabled rule i */
+    bool            due;            /* this tick: one of its rules fired */
     /* what the host has, or will have once the buffer is out */
     bool            have, null;
     int32_t         q;
@@ -43,8 +46,18 @@ typedef struct {
 
 typedef struct {
     char    name[MDCU_TAG_ID_LEN];
-    int64_t last_data_ms;
 } dev_t_;
+
+/* A publish rule while running (design 04 §7.3). */
+typedef struct {
+    mqr_period_t period;            /* periodic */
+    mqr_bit_t    bit;               /* trigger */
+    mqr_range_t  range;             /* leave_range / enter_range */
+    mqr_limit_t  limit;
+    mqs_rule_t   src;               /* trigger or control tag */
+    uint64_t     fired;             /* ticks it put tags into DATA */
+    int64_t      last_wall;
+} rule_rt_t;
 
 struct spn {
     const mqc_config_t *c;
@@ -60,7 +73,6 @@ struct spn {
     uint32_t     nm;
     dev_t_       dev[SPN_MAX_DEV];
     uint32_t     ndev;
-    int64_t      node_last_data_ms;
     uint32_t     gen;
     uint64_t     sig;
     bool         built;
@@ -72,6 +84,9 @@ struct spn {
     uint64_t     data_sent;
     int64_t      last_birth_ms;
     spb_buf_t    buf, tmp;
+    rule_rt_t    rt[MQC_MAX_RULES];
+    uint16_t     due_rules;                 /* this tick: the rules that fired */
+    uint16_t     sent_rules;                /* this tick: had a tag in DATA */
 };
 
 static int64_t now_ms(clockid_t c)
@@ -189,7 +204,6 @@ static int dev_index(dev_t_ *dev, uint32_t *ndev, const char *name, bool add)
         if (!strcmp(dev[i].name, name)) return (int)i;
     if (!add || *ndev >= SPN_MAX_DEV) return -2;
     snprintf(dev[*ndev].name, sizeof(dev[0].name), "%s", name);
-    dev[*ndev].last_data_ms = 0;
     return (int)(*ndev)++;
 }
 
@@ -242,7 +256,8 @@ static void remember(metric_t *x, bool null, int32_t q, uint64_t raw, const mdcu
     }
 }
 
-/* Rebuild from the tag table. Returns true if the host must be told (new births). */
+/* Rebuild from the tag table: the tags of the enabled publish rules.
+ * Returns true if the host must be told (new births). */
 static bool rebuild(spn_t *n, int64_t wall)
 {
     uint32_t count = mdcu_tag_count(), cap = 0, nm = 0, ndev = 0;
@@ -258,7 +273,14 @@ static bool rebuild(spn_t *n, int64_t wall)
         size_t gl = dot ? (size_t)(dot - d.id) : strlen(d.id);
         memcpy(group, d.id, gl);
         group[gl] = 0;
-        if (!mqc_spb_group_on(n->c, group)) continue;
+        uint16_t in_rules = 0;                        /* only tags of the publish rules are metrics */
+        for (uint32_t r = 0; r < n->c->n_rules; r++) {
+            const mqc_rule_t *rule = &n->c->rules[r];
+            if (!rule->enabled) continue;
+            for (uint32_t k = 0; k < rule->n_tags; k++)
+                if (mqc_tag_item_matches(rule->tags[k], d.id)) { in_rules |= (uint16_t)(1u << r); break; }
+        }
+        if (!in_rules) continue;
         int di = -1;
         if (dot && !is_node_group(group)) {
             di = dev_index(dev, &ndev, group, true);
@@ -290,7 +312,7 @@ static bool rebuild(spn_t *n, int64_t wall)
             x->alias = REBIRTH_ALIAS + 1 + nm;
             snprintf(x->unit, sizeof(x->unit), "%s", d.unit);
             if (d.label[0] && strcmp(d.label, d.id)) snprintf(x->doc, sizeof(x->doc), "%s", d.label);
-            x->db = mqc_spb_deadband(n->c, d.id);
+            x->rules = in_rules;
             const char *dn = di >= 0 ? dev[di].name : "";
             sig = fnv(sig, dn, strlen(dn) + 1);
             sig = fnv(sig, x->name, strlen(x->name) + 1);
@@ -299,6 +321,10 @@ static bool rebuild(spn_t *n, int64_t wall)
             sig = fnv(sig, x->doc, strlen(x->doc) + 1);
             nm++;
         }
+    }
+    for (uint32_t r = 0; r < n->c->n_rules; r++) {  /* trigger / control tags: the table may have moved */
+        mqc_method_t m = n->c->rules[r].method;
+        if (m == MQC_BIT || m == MQC_LEAVE_RANGE || m == MQC_ENTER_RANGE) mqs_resolve(&n->c->rules[r], &n->rt[r].src);
     }
     bool changed = !n->built || sig != n->sig;
     if (!changed) {                                   /* same metrics: keep what the host has */
@@ -311,7 +337,6 @@ static bool rebuild(spn_t *n, int64_t wall)
             m[i].str = n->m[i].str;
             n->m[i].str = NULL;
         }
-        for (uint32_t i = 0; i < ndev; i++) dev[i].last_data_ms = n->dev[i].last_data_ms;
     } else {                                          /* the values now are the starting point */
         for (uint32_t i = 0; i < nm; i++) {
             mdcu_tag_val_t v;
@@ -376,7 +401,7 @@ static int send_birth(spn_t *n, const char *topic, const char *what)
     return mql_publish(n->l, topic, n->buf.b, n->buf.n, 0, false);
 }
 
-static bool births(spn_t *n, int64_t wall, int64_t mono)
+static bool births(spn_t *n, int64_t wall)
 {
     unsigned bd = atomic_load(&n->bdseq);
     n->seq = 0;
@@ -395,7 +420,6 @@ static bool births(spn_t *n, int64_t wall, int64_t mono)
     size_t nbytes = n->buf.n;
     if (send_birth(n, n->t_nbirth, "NBIRTH") != 0) return false;
     n->seq = 1;
-    n->node_last_data_ms = mono;
     for (uint32_t d = 0; d < n->ndev; d++) {
         char t[260];
         snprintf(t, sizeof(t), "spBv1.0/%s/DBIRTH/%s/%s", n->group, n->node, n->dev[d].name);
@@ -406,7 +430,6 @@ static bool births(spn_t *n, int64_t wall, int64_t mono)
             if (n->m[i].dev == (int)d) birth_metric(n, &n->m[i], wall);
         if (send_birth(n, t, "DBIRTH") != 0) return false;
         n->seq = (n->seq + 1) & 255;
-        n->dev[d].last_data_ms = mono;
     }
     n->births++;
     n->last_birth_ms = wall;
@@ -415,18 +438,10 @@ static bool births(spn_t *n, int64_t wall, int64_t mono)
     return true;
 }
 
-/* ---- by exception (§7.3) ------------------------------------------------------------ */
+/* ---- DATA by publish rules (§7.3) -------------------------------------------------- */
 
-static bool differs(const metric_t *x, bool null, int32_t q, uint64_t raw, const mdcu_tag_val_t *v)
-{
-    if (!x->have || null != x->null || q != x->q) return true;
-    if (null) return false;
-    if (x->tt == MDCU_TT_STR) return !x->str || strcmp(x->str, v->str) != 0;
-    if (x->db > 0 && x->tt != MDCU_TT_BOOL) return fabs(v->value - x->value) > x->db;
-    return raw != x->raw;
-}
-
-/* One DATA message for the node (dev -1) or a device, if anything changed. */
+/* One DATA message for the node (dev -1) or a device: every metric of the rules that
+ * fired this tick, as it is now, changed or not. */
 static void data_for(spn_t *n, int dev, int64_t wall)
 {
     uint32_t changed = 0;
@@ -435,21 +450,22 @@ static void data_for(spn_t *n, int dev, int64_t wall)
     uint8_t hdr[HDR] = { (uint8_t)sess, (uint8_t)(sess >> 8), (uint8_t)(sess >> 16), (uint8_t)(sess >> 24) };
     for (uint32_t i = 0; i < n->nm; i++) {
         metric_t *x = &n->m[i];
-        if (x->dev != dev) continue;
+        if (x->dev != dev || !x->due) continue;
         mdcu_tag_val_t v;
         spb_metric_t o;
         bool null;
         int32_t q;
         uint64_t raw;
         read_value(x, &v, &o, wall, &null, &q, &raw);
-        if (!differs(x, null, q, raw, &v)) continue;
         if (!changed) spb_payload_timestamp(&n->buf, (uint64_t)wall);
         o.has_alias = true;
         o.alias = x->alias;
-        o.no_datatype = true;
+        /* the datatype stays in: spec 3.0 says SHOULD NOT, but Ignition's MQTT Engine needs it to
+         * read the value and drops DATA without it (only births updated its tags) */
         if (q != x->q || q != QUALITY_GOOD) { o.has_quality = true; o.quality = q; }
         spb_payload_metric(&n->buf, &o);
         remember(x, null, q, raw, &v);
+        n->sent_rules |= x->rules & n->due_rules;
         changed++;
     }
     if (!changed) return;
@@ -568,7 +584,7 @@ void spn_tick(spn_t *n, int64_t wall, int64_t mono)
     if (n->need_birth && host) {
         mql_status_t s;
         mql_status(n->l, &s);
-        if (s.connected && births(n, wall, mono)) {
+        if (s.connected && births(n, wall)) {
             n->need_birth = false;
             n->born = true;
             n->last_rebirth_mono = mono;
@@ -578,21 +594,44 @@ void spn_tick(spn_t *n, int64_t wall, int64_t mono)
     if (n->born && atomic_load(&n->rebirth_req) && mono - n->last_rebirth_mono >= SPN_REBIRTH_MIN_MS) {
         atomic_store(&n->rebirth_req, false);
         fprintf(stderr, "[SPB] rebirth requested\n");
-        if (births(n, wall, mono)) n->rebirths++;
+        if (births(n, wall)) n->rebirths++;
         n->last_rebirth_mono = mono;
     }
     if (n->built) {
-        int64_t gap = n->c->spb.min_interval_ms;
-        if (mono - n->node_last_data_ms >= gap) {
-            uint64_t before = n->data_sent;
-            data_for(n, -1, wall);
-            if (n->data_sent != before) n->node_last_data_ms = mono;
+        uint16_t force = 0;
+        for (uint32_t r = 0; r < n->c->n_rules; r++) {
+            const mqc_rule_t *c = &n->c->rules[r];
+            rule_rt_t *rt = &n->rt[r];
+            if (!c->enabled) continue;
+            bool fire = false;
+            if (c->method == MQC_PERIODIC) {
+                fire = mqr_period_due(&rt->period, c->align ? wall : mono, c->period_s, c->align);
+            } else if (c->method == MQC_BIT) {
+                bool v = false, good = mqs_read_bit(&c->trigger, &rt->src.ref_tag, &v);
+                uint32_t sup;
+                if (mqr_bit_sample(&rt->bit, good, v, c->edge)) fire = mqr_limit_offer(&rt->limit, mono);
+                if (!fire) fire = mqr_limit_tick(&rt->limit, mono, &sup);
+            } else if (c->method == MQC_LEAVE_RANGE || c->method == MQC_ENTER_RANGE) {
+                double v = 0;                         /* as JSON: hysteresis, first good value at start */
+                bool good = mqs_read_number(&c->control, &rt->src.ref_tag, &v);
+                uint32_t sup;
+                mqr_range_ev_t ev = mqr_range_sample(&rt->range, c->method, c->low, c->high, c->hysteresis, good, v);
+                if (ev.fire) fire = mqr_limit_offer(&rt->limit, mono);
+                if (!fire) fire = mqr_limit_tick(&rt->limit, mono, &sup);
+            }
+            if (fire) force |= (uint16_t)(1u << r);
         }
-        for (uint32_t d = 0; d < n->ndev; d++) {
-            if (mono - n->dev[d].last_data_ms < gap) continue;
-            uint64_t before = n->data_sent;
-            data_for(n, (int)d, wall);
-            if (n->data_sent != before) n->dev[d].last_data_ms = mono;
+        n->due_rules = force;
+        n->sent_rules = 0;
+        for (uint32_t i = 0; i < n->nm; i++) n->m[i].due = (n->m[i].rules & force) != 0;
+        if (force) {
+            data_for(n, -1, wall);
+            for (uint32_t d = 0; d < n->ndev; d++) data_for(n, (int)d, wall);
+        }
+        for (uint32_t r = 0; r < n->c->n_rules; r++) {
+            if (!(n->sent_rules >> r & 1)) continue;
+            n->rt[r].fired++;
+            n->rt[r].last_wall = wall;
         }
     }
     mql_pump(n->l);
@@ -629,4 +668,10 @@ void spn_status(spn_t *n, spn_status_t *out)
     snprintf(out->node, sizeof(out->node), "%s", n->node);
     snprintf(out->group, sizeof(out->group), "%s", n->group);
     snprintf(out->client_id, sizeof(out->client_id), "%s", n->client_id);
+    out->n_rules = n->c->n_rules;
+    for (uint32_t r = 0; r < n->c->n_rules; r++) {
+        out->rules[r].fired = n->rt[r].fired;
+        out->rules[r].last_ms = n->rt[r].last_wall;
+        for (uint32_t i = 0; i < n->nm; i++) out->rules[r].metrics += n->m[i].rules >> r & 1;
+    }
 }

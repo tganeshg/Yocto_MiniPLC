@@ -202,13 +202,28 @@ void mqc_defaults(mqc_config_t *c)
     c->tls_verify = true;
 }
 
+/* Settings without "rules" (a fresh setup, files from before rules): one rule, periodic
+ * every second, on the clock, every tag. */
+static void spb_default_rule(mqc_config_t *c)
+{
+    mqc_rule_t *r = &c->rules[0];
+    rule_defaults(r);
+    snprintf(r->name, sizeof(r->name), "%s", MQC_SPB_DEFAULT_RULE);
+    r->method = MQC_PERIODIC;
+    r->period_s = 1;
+    r->align = true;
+    snprintf(r->tags[0], MQC_TAG_LEN, "*");
+    r->n_tags = 1;
+    c->n_rules = 1;
+}
+
 void mqc_spb_defaults(mqc_config_t *c)
 {
     mqc_defaults(c);
     c->kind = MQC_KIND_SPB;
     c->qos = 0;                                  /* Sparkplug DATA, the spec's choice */
     snprintf(c->spb.group_id, sizeof(c->spb.group_id), "%s", MQC_SPB_DEFAULT_GROUP);
-    c->spb.min_interval_ms = MQC_SPB_MIN_INTERVAL_MS;
+    spb_default_rule(c);
 }
 
 /* Sparkplug ids: printable, no spaces, no / + # (they are topic levels). */
@@ -219,8 +234,6 @@ static bool spb_id_ok(const char *s, bool may_be_empty)
 
 static int parse_spb(struct json_object *o, mqc_config_t *c, char *err, size_t en)
 {
-    struct json_object *v;
-    long long x;
     if (get_str(o, "groupId", MQC_SPB_DEFAULT_GROUP, c->spb.group_id, sizeof(c->spb.group_id), "", err, en)) return -1;
     if (!spb_id_ok(c->spb.group_id, false))
         return fail(err, en, "groupId", "1 to 64 printable characters, no spaces, / + or #");
@@ -230,41 +243,8 @@ static int parse_spb(struct json_object *o, mqc_config_t *c, char *err, size_t e
     if (get_str(o, "primaryHostId", "", c->spb.primary_host_id, sizeof(c->spb.primary_host_id), "", err, en)) return -1;
     if (!spb_id_ok(c->spb.primary_host_id, true))
         return fail(err, en, "primaryHostId", "up to 64 printable characters, no spaces, / + or #");
-    if (get_int(o, "minIntervalMs", MQC_SPB_MIN_INTERVAL_MS, 100, 60000, &x, "", err, en)) return -1;
-    c->spb.min_interval_ms = (uint32_t)x;
 
-    if (json_object_object_get_ex(o, "groups", &v) && !json_object_is_type(v, json_type_null)) {
-        if (!json_object_is_type(v, json_type_array)) return fail(err, en, "groups", "must be a list");
-        size_t n = json_object_array_length(v);
-        if (n > MQC_SPB_MAX_GROUPS) return fail(err, en, "groups", "at most %d groups", MQC_SPB_MAX_GROUPS);
-        c->spb.has_groups = true;
-        for (size_t i = 0; i < n; i++) {
-            struct json_object *g = json_object_array_get_idx(v, i);
-            char f[48];
-            snprintf(f, sizeof(f), "groups[%zu]", i);
-            const char *s = json_object_is_type(g, json_type_string) ? json_object_get_string(g) : NULL;
-            if (!s || !tag_id_ok(s) || strchr(s, '.')) return fail(err, en, f, "a tag group name, e.g. \"meter1\"");
-            for (uint32_t k = 0; k < c->spb.n_groups; k++)
-                if (!strcmp(c->spb.groups[k], s)) return fail(err, en, f, "\"%s\" is listed twice", s);
-            snprintf(c->spb.groups[c->spb.n_groups++], MQC_TAG_LEN, "%s", s);
-        }
-    }
-    if (json_object_object_get_ex(o, "deadbands", &v) && !json_object_is_type(v, json_type_null)) {
-        if (!json_object_is_type(v, json_type_object)) return fail(err, en, "deadbands", "must be an object");
-        json_object_object_foreach(v, key, val) {
-            char f[MQC_TAG_LEN + 32];
-            snprintf(f, sizeof(f), "deadbands.%s", key);
-            if (!tag_id_ok(key)) return fail(err, en, "deadbands", "\"%.64s\" is not a tag id", key);
-            if (c->spb.n_deadbands >= MQC_SPB_MAX_DEADBANDS)
-                return fail(err, en, "deadbands", "at most %d", MQC_SPB_MAX_DEADBANDS);
-            if (!json_object_is_type(val, json_type_int) && !json_object_is_type(val, json_type_double))
-                return fail(err, en, f, "must be a number");
-            double d = json_object_get_double(val);
-            if (!isfinite(d) || d < 0 || d > 1e15) return fail(err, en, f, "must be 0 or more");
-            snprintf(c->spb.deadbands[c->spb.n_deadbands].tag, MQC_TAG_LEN, "%s", key);
-            c->spb.deadbands[c->spb.n_deadbands++].value = d;
-        }
-    }
+    /* "groups" (before 2026-12-17) is ignored: the rules choose the tags */
     return 0;
 }
 
@@ -313,7 +293,8 @@ static int parse_ref(struct json_object *r, const char *key, bool is_trigger, mq
     return 0;
 }
 
-static int parse_data(struct json_object *r, mqc_rule_t *rule, const char *path, char *err, size_t en)
+/* spb: "*" (every tag the host sees) is allowed too, Sparkplug B only. */
+static int parse_data(struct json_object *r, mqc_rule_t *rule, bool spb, const char *path, char *err, size_t en)
 {
     struct json_object *d, *a;
     char f[96];
@@ -329,8 +310,8 @@ static int parse_data(struct json_object *r, mqc_rule_t *rule, const char *path,
             char g[128];
             snprintf(g, sizeof(g), "%s.tags[%zu]", f, i);
             if (!json_object_is_type(s, json_type_string) || strlen(json_object_get_string(s)) >= MQC_TAG_LEN ||
-                !tag_item_ok(json_object_get_string(s)))
-                return fail(err, en, g, "must be a tag name or \"group.*\"");
+                !(tag_item_ok(json_object_get_string(s)) || (spb && !strcmp(json_object_get_string(s), "*"))))
+                return fail(err, en, g, spb ? "must be a tag name, \"group.*\" or \"*\"" : "must be a tag name or \"group.*\"");
             for (uint32_t k = 0; k < rule->n_tags; k++)
                 if (!strcmp(rule->tags[k], json_object_get_string(s))) return fail(err, en, g, "is listed twice");
             snprintf(rule->tags[rule->n_tags++], MQC_TAG_LEN, "%s", json_object_get_string(s));
@@ -362,7 +343,8 @@ static int parse_data(struct json_object *r, mqc_rule_t *rule, const char *path,
     return 0;
 }
 
-static int parse_rule(struct json_object *r, mqc_rule_t *rule, const char *path, char *err, size_t en)
+/* A publish rule. Sparkplug (spb): the same four methods, no topic, tags only. */
+static int parse_rule(struct json_object *r, mqc_rule_t *rule, bool spb, const char *path, char *err, size_t en)
 {
     char f[96], m[16];
     long long x;
@@ -373,7 +355,7 @@ static int parse_rule(struct json_object *r, mqc_rule_t *rule, const char *path,
     if (!rule_name_ok(rule->name)) return fail(err, en, f, "1 to 32 of a-z 0-9 _ -");
     if (get_bool(r, "enabled", true, &rule->enabled, path, err, en)) return -1;
     snprintf(f, sizeof(f), "%stopic", path);
-    if (get_str(r, "topic", "", rule->topic, sizeof(rule->topic), path, err, en)) return -1;
+    if (!spb && get_str(r, "topic", "", rule->topic, sizeof(rule->topic), path, err, en)) return -1;
     if (!topic_ok(rule->topic, true)) return fail(err, en, f, "no spaces, + or #, no empty level, no / at either end");
     if (!strcmp(rule->topic, "status") || !strcmp(rule->topic, "meta"))
         return fail(err, en, f, "\"%s\" is used by the publisher itself", rule->topic);
@@ -417,7 +399,46 @@ static int parse_rule(struct json_object *r, mqc_rule_t *rule, const char *path,
             return fail(err, en, f, "at most half of high - low (%g)", (rule->high - rule->low) / 2);
         break;
     }
-    return parse_data(r, rule, path, err, en);
+    if (parse_data(r, rule, spb, path, err, en)) return -1;
+    snprintf(f, sizeof(f), "%sdata", path);
+    if (spb && rule->n_ranges) return fail(err, en, f, "Sparkplug B sends tags only, no registers");
+    return 0;
+}
+
+static int parse_rules(struct json_object *doc, mqc_config_t *c, bool spb, char *err, size_t en)
+{
+    struct json_object *rules;
+    if (json_object_object_get_ex(doc, "rules", &rules) && !json_object_is_type(rules, json_type_null)) {
+        if (!json_object_is_type(rules, json_type_array)) return fail(err, en, "rules", "must be a list");
+        c->n_rules = 0;                               /* Sparkplug: instead of the default rule */
+        size_t n = json_object_array_length(rules);
+        if (n > MQC_MAX_RULES) return fail(err, en, "rules", "at most %d rules", MQC_MAX_RULES);
+        for (size_t i = 0; i < n; i++) {
+            char path[32], f[48];
+            snprintf(path, sizeof(path), "rules[%zu].", i);
+            if (parse_rule(json_object_array_get_idx(rules, i), &c->rules[i], spb, path, err, en)) return -1;
+            c->n_rules = (uint32_t)i + 1;
+            for (size_t k = 0; k < i; k++) {
+                char a[MQC_TOPIC_LEN + 8], b[MQC_TOPIC_LEN + 8];
+                if (!strcmp(c->rules[k].name, c->rules[i].name)) {
+                    snprintf(f, sizeof(f), "rules[%zu].name", i);
+                    return fail(err, en, f, "\"%s\" is used twice", c->rules[i].name);
+                }
+                if (spb) continue;                    /* Sparkplug fixes the topics */
+                snprintf(a, sizeof(a), c->rules[k].topic[0] ? "%s" : "data/%s",
+                         c->rules[k].topic[0] ? c->rules[k].topic : c->rules[k].name);
+                snprintf(b, sizeof(b), c->rules[i].topic[0] ? "%s" : "data/%s",
+                         c->rules[i].topic[0] ? c->rules[i].topic : c->rules[i].name);
+                if (!strcmp(a, b)) {
+                    snprintf(f, sizeof(f), "rules[%zu].topic", i);
+                    return fail(err, en, f, "\"%s\" is also used by rule %s", b, c->rules[k].name);
+                }
+            }
+        }
+    }
+    if (c->enabled && c->n_rules == 0)
+        return fail(err, en, "rules", spb ? "at least one rule when Sparkplug B is on" : "at least one rule when JSON publishing is on");
+    return 0;
 }
 
 /* The fields both documents have. */
@@ -458,12 +479,11 @@ static int parse_broker(struct json_object *doc, mqc_config_t *c, char *err, siz
 int mqc_spb_parse(struct json_object *doc, mqc_config_t *c, char *err, size_t en)
 {
     mqc_spb_defaults(c);
-    return parse_broker(doc, c, err, en) || parse_spb(doc, c, err, en) ? -1 : 0;
+    return parse_broker(doc, c, err, en) || parse_spb(doc, c, err, en) || parse_rules(doc, c, true, err, en) ? -1 : 0;
 }
 
 int mqc_parse(struct json_object *doc, mqc_config_t *c, char *err, size_t en)
 {
-    struct json_object *rules;
     long long x;
     mqc_defaults(c);
     if (parse_broker(doc, c, err, en)) return -1;
@@ -473,34 +493,7 @@ int mqc_parse(struct json_object *doc, mqc_config_t *c, char *err, size_t en)
     if (!topic_ok(c->base_topic, true))
         return fail(err, en, "baseTopic", "no spaces, + or #, no empty level, no / at either end");
 
-    if (json_object_object_get_ex(doc, "rules", &rules) && !json_object_is_type(rules, json_type_null)) {
-        if (!json_object_is_type(rules, json_type_array)) return fail(err, en, "rules", "must be a list");
-        size_t n = json_object_array_length(rules);
-        if (n > MQC_MAX_RULES) return fail(err, en, "rules", "at most %d rules", MQC_MAX_RULES);
-        for (size_t i = 0; i < n; i++) {
-            char path[32], f[48];
-            snprintf(path, sizeof(path), "rules[%zu].", i);
-            if (parse_rule(json_object_array_get_idx(rules, i), &c->rules[i], path, err, en)) return -1;
-            c->n_rules = (uint32_t)i + 1;
-            for (size_t k = 0; k < i; k++) {
-                char a[MQC_TOPIC_LEN + 8], b[MQC_TOPIC_LEN + 8];
-                if (!strcmp(c->rules[k].name, c->rules[i].name)) {
-                    snprintf(f, sizeof(f), "rules[%zu].name", i);
-                    return fail(err, en, f, "\"%s\" is used twice", c->rules[i].name);
-                }
-                snprintf(a, sizeof(a), c->rules[k].topic[0] ? "%s" : "data/%s",
-                         c->rules[k].topic[0] ? c->rules[k].topic : c->rules[k].name);
-                snprintf(b, sizeof(b), c->rules[i].topic[0] ? "%s" : "data/%s",
-                         c->rules[i].topic[0] ? c->rules[i].topic : c->rules[i].name);
-                if (!strcmp(a, b)) {
-                    snprintf(f, sizeof(f), "rules[%zu].topic", i);
-                    return fail(err, en, f, "\"%s\" is also used by rule %s", b, c->rules[k].name);
-                }
-            }
-        }
-    }
-    if (c->enabled && c->n_rules == 0) return fail(err, en, "rules", "at least one rule when JSON publishing is on");
-    return 0;
+    return parse_rules(doc, c, false, err, en);
 }
 
 static int load(const char *path, bool spb, mqc_config_t *c, char *err, size_t en)
@@ -562,21 +555,14 @@ struct json_object *mqc_to_json(const mqc_config_t *c, bool with_secret)
     json_object_object_add(tls, "verifyServer", json_object_new_boolean(c->tls_verify));
     json_object_object_add(o, "tls", tls);
     if (c->kind == MQC_KIND_SPB) {
-        struct json_object *gs = json_object_new_array(), *db = json_object_new_object();
         json_object_object_add(o, "groupId", json_object_new_string(c->spb.group_id));
         json_object_object_add(o, "edgeNodeId", json_object_new_string(c->spb.edge_node_id));
         json_object_object_add(o, "primaryHostId", json_object_new_string(c->spb.primary_host_id));
-        for (uint32_t i = 0; i < c->spb.n_groups; i++) json_object_array_add(gs, json_object_new_string(c->spb.groups[i]));
-        if (c->spb.has_groups) json_object_object_add(o, "groups", gs);
-        else json_object_put(gs);
-        json_object_object_add(o, "minIntervalMs", json_object_new_int((int)c->spb.min_interval_ms));
-        for (uint32_t i = 0; i < c->spb.n_deadbands; i++)
-            json_object_object_add(db, c->spb.deadbands[i].tag, json_object_new_double(c->spb.deadbands[i].value));
-        json_object_object_add(o, "deadbands", db);
-        return o;
+    } else {
+        json_object_object_add(o, "qos", json_object_new_int(c->qos));
+        json_object_object_add(o, "baseTopic", json_object_new_string(c->base_topic));
     }
-    json_object_object_add(o, "qos", json_object_new_int(c->qos));
-    json_object_object_add(o, "baseTopic", json_object_new_string(c->base_topic));
+    bool spb = c->kind == MQC_KIND_SPB;                   /* Sparkplug rules: no topic, no registers */
     rules = json_object_new_array();
     for (uint32_t i = 0; i < c->n_rules; i++) {
         const mqc_rule_t *r = &c->rules[i];
@@ -584,7 +570,7 @@ struct json_object *mqc_to_json(const mqc_config_t *c, bool with_secret)
         struct json_object *tags = json_object_new_array(), *regs = json_object_new_array();
         json_object_object_add(j, "name", json_object_new_string(r->name));
         json_object_object_add(j, "enabled", json_object_new_boolean(r->enabled));
-        json_object_object_add(j, "topic", json_object_new_string(r->topic));
+        if (!spb) json_object_object_add(j, "topic", json_object_new_string(r->topic));
         json_object_object_add(j, "method", json_object_new_string(mqc_method_name(r->method)));
         if (r->method == MQC_PERIODIC) {
             json_object_object_add(j, "periodSec", json_object_new_int((int)r->period_s));
@@ -606,7 +592,8 @@ struct json_object *mqc_to_json(const mqc_config_t *c, bool with_secret)
             json_object_array_add(regs, g);
         }
         json_object_object_add(d, "tags", tags);
-        json_object_object_add(d, "registers", regs);
+        if (!spb) json_object_object_add(d, "registers", regs);
+        else json_object_put(regs);
         json_object_object_add(j, "data", d);
         json_object_array_add(rules, j);
     }
@@ -660,21 +647,6 @@ void mqc_spb_edge_node_id(const mqc_config_t *c, char *out, size_t n)
     else mqc_default_client_id(out, n);
 }
 
-bool mqc_spb_group_on(const mqc_config_t *c, const char *group)
-{
-    if (!c->spb.has_groups) return strcmp(group, "mqtt") != 0;
-    for (uint32_t i = 0; i < c->spb.n_groups; i++)
-        if (!strcmp(c->spb.groups[i], group)) return true;
-    return false;
-}
-
-double mqc_spb_deadband(const mqc_config_t *c, const char *tag_id)
-{
-    for (uint32_t i = 0; i < c->spb.n_deadbands; i++)
-        if (!strcmp(c->spb.deadbands[i].tag, tag_id)) return c->spb.deadbands[i].value;
-    return 0;
-}
-
 void mqc_base_topic(const mqc_config_t *c, char *out, size_t n)
 {
     char id[MQC_ID_LEN];
@@ -712,6 +684,7 @@ void mqc_default_rules(mqc_config_t *c, const char *const *groups, uint32_t n_gr
 bool mqc_tag_item_matches(const char *item, const char *tag_id)
 {
     size_t n = strlen(item);
+    if (!strcmp(item, "*")) return true;                                    /* Sparkplug: every tag */
     if (n >= 2 && item[n - 2] == '.' && item[n - 1] == '*')
         return strncmp(tag_id, item, n - 1) == 0 && tag_id[n - 1] != '\0';   /* "meter1." prefix */
     return strcmp(item, tag_id) == 0;

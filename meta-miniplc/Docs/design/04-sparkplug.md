@@ -21,8 +21,8 @@ Done means:
    instead of it, sets the group id (and optionally the primary host), saves, and the device appears in
    the host application as an edge node with its devices and metrics. JSON publishing
    goes on unchanged if it is on.
-2. Births (NBIRTH, DBIRTH) carry every published tag: name, datatype, unit, quality,
-   value. Changes follow as NDATA / DDATA by exception.
+2. Births (NBIRTH, DBIRTH) carry every published tag (the tags of the publish rules): name, datatype, unit, quality,
+   value. NDATA / DDATA follow as the publish rules say (§7.3).
 3. Loss of the device or the publisher shows up at once (NDEATH as last will, matching
    `bdSeq`); devices that stop answering go stale (quality), not silent.
 4. The host can ask for a rebirth (`Node Control/Rebirth`) and gets one. Nothing else
@@ -109,12 +109,24 @@ JSON keeps `/etc/plc/mqtt.json` (design 03) unchanged. Sparkplug B has
 | `groupId` | `"flexidon"` | 1..64, no `/ + #` |
 | `edgeNodeId` | `flexidon-801acf` | 1..64, no `/ + #`, unique in the group |
 | `primaryHostId` | `""` (none) | if set: births only while that host is online (§7.5) |
-| `groups` | every tag group except `mqtt` | which tag groups are published (§6) |
-| `minIntervalMs` | 1000 | 100..60000: at most one DATA per node / device in that time |
-| `deadbands` | none | optional absolute deadband per tag, e.g. `{"sys.cpu_temp": 0.5}` |
+| `rules` | one rule `changes`: periodic every 1 s on the clock, every tag (`"*"`) | up to 16 publish rules (§7.3); at least one when Sparkplug is on |
 
-No QoS and no base topic: Sparkplug fixes both. The JSON rules apply to JSON only;
-Sparkplug publishes by exception (§7.3).
+The old keys `minIntervalMs`, `deadbands` and `groups` (tag groups to publish) are ignored:
+the rules choose the tags, any tag of the pool, `mqtt.*` included; a file without `rules` gets the
+default rule.
+
+A rule is a JSON rule (design 03) without `topic` and without `data.registers`: `name`,
+`enabled`, `method` and `data.tags` (tag ids, `"group.*"`, or `"*"` for every tag), plus
+per method:
+
+| `method` | Fields | Sends |
+|---|---|---|
+| `periodic` | `periodSec` 1..3600, `align` (on the clock) | every period, its tags as they are now, changed or not |
+| `bit` (Trigger bit) | `trigger` (tag or register, optional `bit`), `edge` rising / falling / both | its tags as they are now on that edge, at most once per second |
+| `leave_range` | `control` (tag or register with `type`), `low`, `high`, `hysteresis`, as JSON | its tags once when the value goes below low or above high; again only after it came back |
+| `enter_range` | as `leave_range` | its tags once when the value comes back inside (also at start if it starts inside) |
+
+No QoS and no base topic: Sparkplug fixes both.
 
 ## 6. Mapping
 
@@ -136,7 +148,7 @@ Node metrics always include `bdSeq` (UInt64) and `Node Control/Rebirth` (Boolean
 | description | property `Documentation` (String), births only |
 | quality good / stale / bad | property `Quality` (Int32): 192 good, 0 bad (the OPC-style codes Ignition reads); the code for stale is to be confirmed against a real host in step 8, until then stale is sent as bad with the reason in `Documentation` |
 | age | metric `timestamp` = when the value was read (ms UTC) |
-| alias | births carry name + alias; DATA carries the alias only (smaller messages) |
+| alias | births carry name + alias; DATA carries the alias and the datatype, no name. The datatype in DATA is a spec 3.0 SHOULD NOT, but Ignition's MQTT Engine drops DATA without it (found 2026-12-17: its tags updated only on a rebirth) |
 
 Registers without a tag are not published in Sparkplug mode (no type, no quality); make
 a tag for them.
@@ -160,14 +172,29 @@ a tag for them.
 `seq` 0..255 over all NBIRTH / DBIRTH / NDATA / DDATA of one session, NBIRTH = 0.
 `bdSeq` 0..255, one up per connect attempt, kept in a file so a restart does not repeat it.
 
-### 7.3 Report by exception
+### 7.3 Publish rules (the four JSON methods)
 
-Every 100 ms (as the trigger checks of design 03) the published tags are compared with
-what the host last got. A metric is sent when its value changes by more than its deadband
-(exactly, if none), or its quality changes. Changes of one node / device go in one DATA
-message, at most once per `minIntervalMs`; the latest value wins within that time.
-A bad or stale tag is sent once with its quality and its last value, then again only when
-it changes.
+The births carry only the tags of the enabled publish rules (changed by the user
+2026-12-17; before, every tag of the chosen groups); a trigger or control tag only if
+a rule sends it. What goes into DATA is decided by
+the publish rules, checked every 100 ms (as the trigger checks of design 03):
+
+- **Periodic**: when the period is due, each of its tags is sent as it is now, changed or
+  not (a host sees the timestamp move even when the value does not).
+- **Trigger bit**: on the chosen edge of its bit (sampled like a JSON `bit` rule: only between
+  two good samples), each of its tags is sent as it is now. At most once per second; edges
+  in between are merged into the next.
+- **Value leaves / enters a range**: the same sampling as JSON (design 03 §6.6:
+  hysteresis, a bad value forgets the zone, `enter_range` fires at start if the first good
+  value is inside); each of its tags is sent as it is now, at most once per second. A start
+  event before the first connect goes out after the births, marked historical.
+
+A bad or stale tag is sent with its last value and Quality 0 each time one of its rules
+fires; the Quality property is left out while a tag stays good.
+
+A tag in several rules goes out whenever any of them sends it. Everything of one node / device in one tick goes in one NDATA / DDATA. The
+status file and `GET /api/config/sparkplug/status` count per rule how many ticks it put
+tags into DATA (`rules[].fired`, `lastMs`, `metrics`).
 
 ### 7.4 Outage and buffer
 
@@ -204,8 +231,8 @@ dropped every 10 s. Pass: start at most 1 ms late, 0 missed.
 
 - **Web IoT Protocols > MQTT** is a group with two pages, each with its own Enabled switch,
   Save and status card. **JSON**: broker and rules as in design 03. **Sparkplug B**: its
-  broker first, then group id, edge node id, primary host, minimum interval, tag groups,
-  deadbands, and a preview of what the host will see. Status: state and reason, sent,
+  broker first, then group id, edge node id, primary host, a preview of what
+  the host will see, and the publish rules (the editor of the JSON page, tags only). Status: state and reason, sent,
   buffered, dropped, `bdSeq`, births, rebirth requests, primary host state.
 - **Web Overview**: a tile for each one that is switched on.
 - **HMI IoT tab**: top row JSON, bottom row Sparkplug B: state (with rules or metrics),
@@ -233,7 +260,7 @@ dropped every 10 s. Pass: start at most 1 ms late, 0 missed.
 |---|---|
 | Our own protobuf writer has a bug no one notices because our own decoder shares it | The test decoder is written separately, from the spec, and fixed byte strings are checked by hand; optionally also checked with a real Sparkplug host (§12 decision 8) |
 | Hosts differ in what they read (quality property, units) | Use the conventions Ignition uses (`Quality` 192 / 0, `engUnit`); listed in §6 so it can be changed in one place |
-| Floating values (CPU temperature) change every scan and flood the broker | `minIntervalMs` (1 s) per node / device and deadbands per tag |
+| Floating values (CPU temperature) change every scan and flood the broker | DATA only by the publish rules: a period (1 s at least) or an event (at most once per second) |
 | A device with hundreds of metrics makes a large birth | 64 kB limit per birth (the 8 kB JSON limit does not apply to births); measured in step 2 |
 | A host sends rebirth in a loop | at most one rebirth per 5 s |
 | `bdSeq` file on the SD card written on every connect | one small write per connect, not per message |
@@ -248,7 +275,7 @@ dropped every 10 s. Pass: start at most 1 ms late, 0 missed.
 | 1 | Protobuf | **Own small writer and NCMD reader** (`spb_encode.c`, about 400 lines): no download, no new library, Sparkplug uses only a small part of protobuf | `nanopb` or `protobuf-c` from meta-oe (source download needed, plus generated code from the Tahu `.proto`, EPL-2.0) |
 | 2 | JSON and Sparkplug together? | **Both at the same time, each on its own connection** (client ids `<id>` and `<id>-spb`), each switched on or off on its own (user 2026-12-11). **Own broker, login and certificates for each, saved separately, two pages (user 2026-12-12)** | One payload at a time (simpler, one connection); one shared broker (built first in steps 1 to 7, then changed) |
 | 3 | Mapping | **Edge node = the FlexiDon (`sys`, `io`, `plc` as node metrics); one device per field device (`meter1`, `modbus1`, ...)** | Everything as node metrics (no devices); or one device per tag group including `io` and `plc` |
-| 4 | What is published | **Report by exception, every published tag, min interval 1 s, optional deadband per tag** | Keep the four rule methods in Sparkplug mode too (not usual for Sparkplug hosts) |
+| 4 | What is published | ~~Report by exception, every published tag, min interval 1 s, optional deadband per tag~~ **Changed by the user 2026-12-17: publish rules with exactly the four JSON methods (periodic, trigger bit, value leaves / enters a range), no deadband; settings without rules get rule `changes`, periodic 1 s, every tag** | Keep the four JSON rule methods in Sparkplug mode too |
 | 5 | Commands | **Obey `Node Control/Rebirth` only**; log and ignore everything else (no writes, design 03 R3) | Also `Node Control/Reboot` / `Next Server` (not now) |
 | 6 | Primary host | **Optional setting**, off by default | Always required (some sites want it); never |
 | 7 | Quality | **Property `Quality` Int32: 192 good, 0 bad; stale code confirmed in step 8** | Sparkplug 3.0 has no standard quality field; hosts other than Ignition may ignore it |

@@ -151,22 +151,25 @@ try:
     print("== never set up")
     j, s = call("/config/mqtt")[1], call("/config/sparkplug")[1]
     check(j["saved"] is False and s["saved"] is False and not j["enabled"] and not s["enabled"] and s["host"] == "", "both off, no broker")
-    check("sparkplug" not in j and "json" not in j and "rules" not in s and "qos" not in s, "each has only its own settings")
+    check("sparkplug" not in j and "json" not in j and "qos" not in s and "baseTopic" not in s, "each has only its own settings")
+    check([(r["name"], r["method"], r.get("periodSec"), r["data"]["tags"]) for r in s.get("rules", [])] == [("changes", "periodic", 1, ["*"])],
+          "Sparkplug never set up: one rule, periodic 1 s, every tag", s.get("rules"))
     check(s["defaults"]["clientId"] == j["defaults"]["clientId"] + "-spb" and s["defaults"]["groupId"] == "flexidon"
           and s["defaults"]["edgeNodeId"] == j["defaults"]["clientId"], "Sparkplug defaults", s["defaults"])
-    check("sys" in s["tagGroups"] and "mqtt" not in s["tagGroups"], "tag groups", s["tagGroups"])
     a, b = wait_state("mqtt", "off", 6), wait_state("sparkplug", "off", 6)
     check(a["state"] == b["state"] == "off" and a["pid"] != b["pid"], "two processes, both off", (a, b))
 
     JSON = {"enabled": True, "host": "127.0.0.1", "port": PJ, "clientId": "stj", "baseTopic": "stj", "keepAliveSec": 5,
             "rules": [{"name": "p", "method": "periodic", "periodSec": 1, "data": {"tags": ["sys.*", "mqtt.*"]}}]}
     SPB = {"enabled": True, "host": "127.0.0.1", "port": PS, "clientId": "sts", "username": "scada", "password": "spb-test-pw",
-           "keepAliveSec": 5, "tls": {"enabled": True, "verifyServer": True}, "groupId": "plant", "edgeNodeId": "n1", "minIntervalMs": 500}
+           "keepAliveSec": 5, "tls": {"enabled": True, "verifyServer": True}, "groupId": "plant", "edgeNodeId": "n1",
+           "rules": [{"name": "p", "method": "periodic", "periodSec": 1, "data": {"tags": ["*"]}}]}
 
     print("== Sparkplug settings refused")
     for change, want in (({"host": ""}, "host: is required"), ({"port": 0}, "port"), ({"groupId": "a/b"}, "groupId"),
-                         ({"edgeNodeId": "a b"}, "edgeNodeId"), ({"minIntervalMs": 50}, "minIntervalMs"),
-                         ({"deadbands": {"sys.cpu_temp": -1}}, "deadbands.sys.cpu_temp"), ({"groups": ["a", "a"]}, "groups[1]"),
+                         ({"edgeNodeId": "a b"}, "edgeNodeId"),
+                         ({"rules": []}, "rules: at least one rule when Sparkplug B is on"),
+                         ({"rules": [{"name": "d", "method": "deadband", "data": {"tags": ["*"]}}]}, "rules[0].method"),
                          ({"tlsFiles": {"ca": "hello"}}, "tlsFiles.ca: not a PEM"),
                          ({"tlsFiles": {"cert": CA}}, "tlsFiles: the client certificate and its key")):
         code, r = call("/config/sparkplug", dict(SPB, **change))
@@ -210,7 +213,7 @@ try:
     time.sleep(3.2)
     js = status("mqtt")
     check(js["buffered"] >= 3 and status("sparkplug")["state"] == "online", f"JSON broker down: {js['buffered']} buffered, Sparkplug online")
-    body = dict(SPB, minIntervalMs=700)
+    body = dict(SPB, keepAliveSec=6)
     del body["password"]
     call("/config/sparkplug", body)
     sp2 = wait_state("sparkplug", "online")

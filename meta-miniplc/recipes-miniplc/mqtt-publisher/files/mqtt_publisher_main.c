@@ -406,6 +406,19 @@ static void status_file(const mql_status_t *s, const spn_status_t *p, int64_t wa
             json_object_object_add(o, "primaryHostId", json_object_new_string(g_cfg.spb.primary_host_id));
             json_object_object_add(o, "hostOnline", json_object_new_boolean(p->host_online));
         }
+        struct json_object *rules = json_object_new_array();
+        for (uint32_t i = 0; i < p->n_rules && i < g_cfg.n_rules; i++) {
+            const mqc_rule_t *r = &g_cfg.rules[i];
+            struct json_object *x = json_object_new_object();
+            json_object_object_add(x, "name", json_object_new_string(r->name));
+            json_object_object_add(x, "enabled", json_object_new_boolean(r->enabled));
+            json_object_object_add(x, "method", json_object_new_string(mqc_method_name(r->method)));
+            json_object_object_add(x, "fired", json_object_new_int64((int64_t)p->rules[i].fired));
+            json_object_object_add(x, "lastMs", p->rules[i].last_ms ? json_object_new_int64(p->rules[i].last_ms) : NULL);
+            json_object_object_add(x, "metrics", json_object_new_int((int)p->rules[i].metrics));
+            json_object_array_add(rules, x);
+        }
+        json_object_object_add(o, "rules", rules);
     }
     if (!g_sparkplug) {
         struct json_object *rules = json_object_new_array();

@@ -66,7 +66,7 @@ function StatusCard({ st, error }) {
 }
 
 // ---- a tag or a register (trigger / control value) -------------------------------
-function RefPicker({ value, onChange, tags, forBit }) {
+export function RefPicker({ value, onChange, tags, forBit }) {
   const isTag = value?.register == null;
   const allowed = (tags || []).filter(forBit ? BITTABLE : NUMERIC);
   const t = isTag ? (tags || []).find((x) => x.id === value?.tag) : null;
@@ -124,10 +124,12 @@ function RefPicker({ value, onChange, tags, forBit }) {
 }
 
 // ---- what a rule publishes ------------------------------------------------------
-function DataPicker({ data, onChange, tags }) {
+/* tagsOnly (Sparkplug B): "*" (every tag) offered, no register ranges. */
+export function DataPicker({ data, onChange, tags, tagsOnly }) {
   const [filter, setFilter] = useState("");
   const groups = tagGroups(tags);
   const items = data.tags || [];
+  const all = items.includes("*");
   const has = (x) => items.includes(x);
   const toggle = (x) => onChange({ ...data, tags: has(x) ? items.filter((i) => i !== x) : [...items, x] });
   const shown = (tags || []).filter((t) => !filter || t.id.includes(filter.toLowerCase()));
@@ -135,10 +137,17 @@ function DataPicker({ data, onChange, tags }) {
   const setReg = (i, k, v) => onChange({ ...data, registers: regs.map((g, j) => (j === i ? { ...g, [k]: v === "" ? "" : Number(v) } : g)) });
   return (
     <>
+      {tagsOnly && (
+        <div className="form-check form-switch small mb-2">
+          <input className="form-check-input" type="checkbox" role="switch" id="dp-all" checked={all}
+            onChange={() => onChange({ ...data, tags: all ? [] : ["*"] })} />
+          <label className="form-check-label" htmlFor="dp-all">All tags (every tag of the pool, also new ones)</label>
+        </div>
+      )}
       <div className="small text-secondary mb-1">Whole groups (new tags of a group are included automatically)</div>
       <div className="d-flex flex-wrap gap-1 mb-2">
         {groups.map((g) => (
-          <button key={g} type="button" className={`btn btn-sm ${has(`${g}.*`) ? "btn-primary" : "btn-outline-secondary"}`} onClick={() => toggle(`${g}.*`)}>
+          <button key={g} type="button" disabled={all} className={`btn btn-sm ${all || has(`${g}.*`) ? "btn-primary" : "btn-outline-secondary"}`} onClick={() => toggle(`${g}.*`)}>
             {g}.*
           </button>
         ))}
@@ -147,7 +156,7 @@ function DataPicker({ data, onChange, tags }) {
       <input className="form-control form-control-sm mb-1" placeholder="Filter…" value={filter} onChange={(e) => setFilter(e.target.value)} />
       <div className="border rounded p-1 mb-2" style={{ maxHeight: 150, overflowY: "auto" }}>
         {shown.map((t) => {
-          const inGroup = has(`${t.id.split(".")[0]}.*`);
+          const inGroup = all || has(`${t.id.split(".")[0]}.*`);
           return (
             <div key={t.id} className="form-check small mb-0">
               <input className="form-check-input" type="checkbox" id={`dp-${t.id}`} checked={has(t.id) || inGroup} disabled={inGroup}
@@ -159,12 +168,13 @@ function DataPicker({ data, onChange, tags }) {
         })}
         {!shown.length && <div className="text-secondary small px-1">No tags.</div>}
       </div>
-      {items.filter((x) => !x.endsWith(".*") && !(tags || []).some((t) => t.id === x)).map((x) => (
+      {items.filter((x) => x !== "*" && !x.endsWith(".*") && !(tags || []).some((t) => t.id === x)).map((x) => (
         <div key={x} className="small text-warning">
           <i className="bi bi-exclamation-triangle me-1" />{x} does not exist (yet); it is published as soon as it does.
           <button type="button" className="btn btn-link btn-sm p-0 ms-1" onClick={() => toggle(x)}>remove</button>
         </div>
       ))}
+      {!tagsOnly && <>
       <div className="small text-secondary mb-1 mt-2">Pool registers (raw 16-bit words)</div>
       {regs.map((g, i) => (
         <div key={i} className="row g-2 mb-1 align-items-center">
@@ -177,6 +187,7 @@ function DataPicker({ data, onChange, tags }) {
         onClick={() => onChange({ ...data, registers: [...regs, { start: 6000, count: 1 }] })}>
         <i className="bi bi-plus-lg me-1" />Register range
       </button>
+      </>}
     </>
   );
 }

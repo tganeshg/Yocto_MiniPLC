@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # MQTT tests on this PC, no Pi needed (design 03): settings parser and checks,
-# when publish rules fire, and the real mqtt-publisher against the test broker
+# when publish rules fire (JSON and Sparkplug), and the real mqtt-publisher against the test broker
 # with a test pool. Builds json-c from the BitBake download (same cache as the
 # PLC host test); needs `bitbake mosquitto-native` once.
 set -euo pipefail
@@ -50,6 +50,7 @@ echo "== outage"; python3 "$HERE/outage_test.py" "$OUT/link_tool" "$MQ/bin" "$OU
 echo "== two links"; python3 "$HERE/links_test.py" "$OUT/link_tool" "$MQ/bin" "$OUT" || rc=1
 rm -f /dev/shm/mdcu_mqtttest*
 echo "== sparkplug"; python3 "$HERE/spb_test.py" "$OUT/mqtt-publisher" "$OUT/pool_tool" "$MQ/bin" "$OUT" || rc=1
+echo "== sparkplug rules"; python3 "$HERE/spb_rules_test.py" "$OUT/mqtt-publisher" "$OUT/pool_tool" "$MQ/bin" "$OUT" || rc=1
 rm -f /dev/shm/mdcu_mqtttest*
 echo "== two services over REST"; python3 "$HERE/stack_test.py" "$OUT/st" || rc=1
 [ $rc = 0 ] && echo "ALL PASS" || echo "FAILED"

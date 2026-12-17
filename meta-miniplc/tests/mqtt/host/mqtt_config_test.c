@@ -210,14 +210,14 @@ static void test_sparkplug(void)
     OK(sparse("{}"));
     CHECK(cfg.kind == MQC_KIND_SPB && !cfg.enabled && !cfg.host[0] && cfg.port == 1883 && cfg.keepalive_s == 30 && !cfg.tls && cfg.tls_verify,
           "sparkplug defaults: off, no broker");
-    CHECK(!strcmp(cfg.spb.group_id, "flexidon") && cfg.spb.min_interval_ms == 1000 && !cfg.spb.has_groups && cfg.spb.n_deadbands == 0,
-          "sparkplug defaults: group, interval");
+    CHECK(!strcmp(cfg.spb.group_id, "flexidon"), "sparkplug defaults: group");
+    CHECK(cfg.n_rules == 1 && !strcmp(cfg.rules[0].name, "changes") && cfg.rules[0].enabled && cfg.rules[0].method == MQC_PERIODIC
+          && cfg.rules[0].period_s == 1 && cfg.rules[0].align && cfg.rules[0].n_tags == 1 && !strcmp(cfg.rules[0].tags[0], "*"),
+          "no rules in the file: rule changes, periodic 1 s on the clock, every tag");
     mqc_client_id(&cfg, a, sizeof(a));
     CHECK(!strncmp(a, "flexidon-", 9) && !strcmp(a + strlen(a) - 4, "-spb"), "default client id %s", a);
     mqc_spb_edge_node_id(&cfg, a, sizeof(a));
     CHECK(!strncmp(a, "flexidon-", 9) && !strstr(a, "-spb"), "default edge node id %s", a);
-    CHECK(mqc_spb_group_on(&cfg, "meter1") && mqc_spb_group_on(&cfg, "sys") && !mqc_spb_group_on(&cfg, "mqtt"),
-          "every group but mqtt by default");
     OK(sparse("{\"enabled\":true,\"host\":\"scada\",\"port\":1999,\"clientId\":\"a/b\",\"username\":\"u2\",\"password\":\"p2\",\"keepAliveSec\":20,"
               "\"tls\":{\"enabled\":true,\"verifyServer\":false}}"));
     CHECK(cfg.enabled && !strcmp(cfg.host, "scada") && cfg.port == 1999 && !strcmp(cfg.client_id, "a/b") && !strcmp(cfg.username, "u2")
@@ -243,21 +243,10 @@ static void test_sparkplug(void)
     char doc[300];
     snprintf(doc, sizeof(doc), "{\"groupId\":\"%s\"}", longid);
     BAD(sparse(doc), "groupId: is longer than 64");
-    BAD(sparse("{\"minIntervalMs\":99}"), "minIntervalMs: must be 100 to 60000");
-    BAD(sparse("{\"minIntervalMs\":60001}"), "minIntervalMs");
     OK(sparse("{\"groups\":[\"meter1\",\"plc\"]}"));
-    CHECK(mqc_spb_group_on(&cfg, "meter1") && mqc_spb_group_on(&cfg, "plc") && !mqc_spb_group_on(&cfg, "sys"), "groups listed");
-    OK(sparse("{\"groups\":[]}"));
-    CHECK(cfg.spb.has_groups && !mqc_spb_group_on(&cfg, "sys"), "empty list: no groups");
-    BAD(sparse("{\"groups\":[\"meter1.a\"]}"), "groups[0]: a tag group name");
-    BAD(sparse("{\"groups\":[\"a\",\"a\"]}"), "groups[1]: \"a\" is listed twice");
-    BAD(sparse("{\"groups\":\"a\"}"), "groups: must be a list");
-    OK(sparse("{\"deadbands\":{\"sys.cpu_temp\":0.5,\"meter1.v\":2}}"));
-    CHECK(mqc_spb_deadband(&cfg, "sys.cpu_temp") == 0.5 && mqc_spb_deadband(&cfg, "meter1.v") == 2
-          && mqc_spb_deadband(&cfg, "x.y") == 0, "deadbands");
-    BAD(sparse("{\"deadbands\":{\"Bad Tag\":1}}"), "is not a tag id");
-    BAD(sparse("{\"deadbands\":{\"a.b\":-1}}"), "deadbands.a.b: must be 0 or more");
-    BAD(sparse("{\"deadbands\":{\"a.b\":\"1\"}}"), "deadbands.a.b: must be a number");
+    CHECK(cfg.n_rules == 1, "old key groups: ignored (the rules choose the tags)");
+    OK(sparse("{\"minIntervalMs\":250,\"deadbands\":{\"a.b\":1}}"));
+    CHECK(cfg.n_rules == 1 && cfg.rules[0].method == MQC_PERIODIC, "old keys minIntervalMs, deadbands: ignored, the default rule");
 
     /* JSON settings saved by the earlier shared layout still load */
     OK(parse("{\"json\":{\"enabled\":true},\"sparkplug\":{\"enabled\":false,\"clientId\":\"x\"}}"));
@@ -279,14 +268,55 @@ static void test_sparkplug(void)
     j.client_id[0] = k.client_id[0] = '\0';
     CHECK(!mqc_same_client(&j, &k), "the default ids differ");
 
+    /* publish rules: the four JSON methods, no topic, tags only, "*" allowed */
+#define SR(r) "{\"enabled\":true,\"host\":\"h\",\"rules\":[" r "]}"
+    OK(sparse(SR("{\"name\":\"p\",\"method\":\"periodic\",\"periodSec\":5,\"align\":false,\"data\":{\"tags\":[\"io.temp1\",\"io.rh1\"]}},"
+                 "{\"name\":\"t\",\"method\":\"bit\",\"trigger\":{\"register\":6000,\"bit\":3},\"edge\":\"both\",\"data\":{\"tags\":[\"meter1.*\"]}},"
+                 "{\"name\":\"l\",\"method\":\"leave_range\",\"control\":{\"tag\":\"io.temp1\"},\"low\":10,\"high\":30,\"hysteresis\":1,\"data\":{\"tags\":[\"*\"]}},"
+                 "{\"name\":\"e\",\"method\":\"enter_range\",\"enabled\":false,\"control\":{\"register\":7000,\"type\":\"f32\"},\"low\":-1,\"high\":1,\"data\":{\"tags\":[\"plc.*\"]}}")));
+    CHECK(cfg.n_rules == 4 && cfg.rules[0].method == MQC_PERIODIC && cfg.rules[0].period_s == 5 && !cfg.rules[0].align && cfg.rules[0].n_tags == 2,
+          "periodic (the default rule is replaced)");
+    CHECK(cfg.rules[1].method == MQC_BIT && cfg.rules[1].trigger.reg == 6000 && cfg.rules[1].trigger.bit == 3 && cfg.rules[1].edge == MQC_EDGE_BOTH, "trigger bit");
+    CHECK(cfg.rules[2].method == MQC_LEAVE_RANGE && !strcmp(cfg.rules[2].control.tag, "io.temp1") && cfg.rules[2].hysteresis == 1
+          && !strcmp(cfg.rules[2].tags[0], "*"), "leaves a range, all tags");
+    CHECK(cfg.rules[3].method == MQC_ENTER_RANGE && !cfg.rules[3].enabled && cfg.rules[3].control.type == MQC_T_F32, "enters a range");
+    CHECK(mqc_tag_item_matches("*", "sys.uptime") && mqc_tag_item_matches("*", "meter1.v"), "\"*\" matches every tag");
+    OK(sparse("{\"rules\":[]}"));
+    CHECK(cfg.n_rules == 0, "an empty list while off: no rules");
+    BAD(sparse(SR("")), "rules: at least one rule when Sparkplug B is on");
+    BAD(sparse(SR("{\"name\":\"d\",\"method\":\"deadband\",\"data\":{\"tags\":[\"*\"]}}")),
+        "rules[0].method: must be periodic, bit, leave_range or enter_range");
+    BAD(sparse(SR("{\"name\":\"t\",\"method\":\"trigger\",\"data\":{\"tags\":[\"*\"]}}")), "rules[0].method");
+    BAD(sparse(SR("{\"name\":\"p\",\"method\":\"periodic\",\"data\":{\"tags\":[\"io.*\"],\"registers\":[{\"start\":6000,\"count\":2}]}}")),
+        "rules[0].data: Sparkplug B sends tags only, no registers");
+    BAD(sparse(SR("{\"name\":\"p\",\"method\":\"periodic\",\"data\":{\"tags\":[]}}")), "rules[0].data: needs at least one tag");
+    BAD(sparse(SR("{\"name\":\"p\",\"method\":\"periodic\",\"periodSec\":0,\"data\":{\"tags\":[\"*\"]}}")), "rules[0].periodSec");
+    BAD(sparse(SR("{\"name\":\"r\",\"method\":\"leave_range\",\"control\":{\"tag\":\"io.ai1\"},\"low\":5,\"high\":5,\"data\":{\"tags\":[\"*\"]}}")),
+        "rules[0].low: must be below high");
+    BAD(sparse(SR("{\"name\":\"a\",\"method\":\"periodic\",\"data\":{\"tags\":[\"*\"]}},{\"name\":\"a\",\"method\":\"periodic\",\"data\":{\"tags\":[\"io.*\"]}}")),
+        "rules[1].name: \"a\" is used twice");
+    OK(sparse(SR("{\"name\":\"a\",\"method\":\"periodic\",\"topic\":\"x\",\"data\":{\"tags\":[\"*\"]}},{\"name\":\"b\",\"method\":\"periodic\",\"topic\":\"x\",\"data\":{\"tags\":[\"io.*\"]}}")));
+    CHECK(!cfg.rules[0].topic[0] && !cfg.rules[1].topic[0], "a topic in a Sparkplug rule is ignored");
+    BAD(parse("{\"enabled\":true,\"host\":\"h\",\"rules\":[{\"name\":\"a\",\"method\":\"periodic\",\"data\":{\"tags\":[\"*\"]}}]}"),
+        "rules[0].data.tags[0]: must be a tag name or \"group.*\"");
+    OK(parse("{}"));
+    CHECK(cfg.n_rules == 0, "JSON: no default rule");
+
     /* round trip */
     OK(sparse("{\"enabled\":true,\"host\":\"h\",\"port\":1884,\"clientId\":\"s\",\"username\":\"u\",\"password\":\"pw\",\"groupId\":\"g\",\"edgeNodeId\":\"n\","
-              "\"primaryHostId\":\"ign\",\"groups\":[\"meter1\",\"io\"],\"minIntervalMs\":250,\"deadbands\":{\"meter1.v\":0.25}}"));
+              "\"primaryHostId\":\"ign\",\"groups\":[\"meter1\",\"io\"],\"rules\":["
+              "{\"name\":\"p\",\"method\":\"periodic\",\"periodSec\":2,\"data\":{\"tags\":[\"io.temp1\",\"io.rh1\"]}},"
+              "{\"name\":\"t\",\"method\":\"bit\",\"trigger\":{\"tag\":\"io.di1\"},\"edge\":\"falling\",\"data\":{\"tags\":[\"io.*\"]}},"
+              "{\"name\":\"l\",\"method\":\"leave_range\",\"control\":{\"register\":7000,\"type\":\"i32\"},\"low\":1,\"high\":9,\"hysteresis\":0.5,\"data\":{\"tags\":[\"*\"]}},"
+              "{\"name\":\"e\",\"enabled\":false,\"method\":\"enter_range\",\"control\":{\"tag\":\"io.ai1\"},\"low\":-1,\"high\":1,\"data\":{\"tags\":[\"meter1.*\"]}}]}"));
+    CHECK(cfg.n_rules == 4, "four rules, every method");
     static mqc_config_t first;
     first = cfg;
     struct json_object *o = mqc_to_json(&cfg, true);
     CHECK(mqc_spb_parse(o, &cfg, err, sizeof(err)) == 0 && !memcmp(&first, &cfg, sizeof(cfg)), "write and read back: the same (%s)", err);
-    CHECK(!strstr(json_object_to_json_string(o), "\"rules\"") && !strstr(json_object_to_json_string(o), "\"qos\""), "no JSON-only keys");
+    const char *js = json_object_to_json_string(o);
+    CHECK(strstr(js, "\"rules\"") && !strstr(js, "\"qos\"") && !strstr(js, "\"topic\"") && !strstr(js, "\"registers\"")
+          && !strstr(js, "deadband") && !strstr(js, "minIntervalMs"), "rules without topic and registers; no JSON-only keys");
     json_object_put(o);
     o = mqc_to_json(&cfg, false);
     CHECK(!strstr(json_object_to_json_string(o), "pw") && strstr(json_object_to_json_string(o), "\"passwordSet\": true"), "no password for REST");
