@@ -40,6 +40,8 @@ add_executable(miniplc-hmi
     flexidon_about.c
     flexidon_net.c
     net_view.c
+    screens_view.c
+    screens_config.c
 )
 
 target_include_directories(miniplc-hmi PRIVATE

@@ -24,6 +24,7 @@
 #include "mqtt_view.h"
 #include "flexidon_about.h"
 #include "net_view.h"
+#include "screens_view.h"
 
 /*********************
  *      DEFINES
@@ -1370,11 +1371,27 @@ static void plc_update(void)
 /*****************************
  *         SCREENS
  *****************************/
-/* User-defined pages, designed on the web page: not there yet. */
+/* The user's own pages, designed on the web page (screens_view.c, design 05). */
 static void screens_create(lv_obj_t *parent)
 {
-    lv_obj_t *l = ui_label(parent, "No screens set up", font_large, COL_TEXT_MUTED);
-    lv_obj_center(l);
+    sv_theme_t t = {
+        .bg = COL_BG_SCREEN, .card = COL_TILE_BG, .border = COL_TILE_BORDER, .pressed = COL_TILE_PRESSED,
+        .accent = COL_ACCENT, .text = COL_TEXT, .muted = COL_TEXT_MUTED, .green = COL_LED_GREEN,
+        .yellow = COL_LED_YELLOW, .red = COL_LED_RED, .off = COL_LED_OFF,
+        .font = { font_small, font_normal, font_large,
+#if LV_FONT_MONTSERRAT_32
+                  &lv_font_montserrat_32,
+#else
+                  NULL,
+#endif
+#if LV_FONT_MONTSERRAT_48
+                  &lv_font_montserrat_48,
+#else
+                  NULL,
+#endif
+        },
+    };
+    sv_create(parent, &t);
 }
 
 /*****************************
@@ -2084,6 +2101,11 @@ void menu_loop(void)
             plc_update();
             plc_tick = lv_tick_get();
         }
+        static uint32_t sv_tick;
+        if (mmInst.current_mmId == mm_screens_id && lv_tick_elaps(sv_tick) >= SV_UPDATE_MS) {
+            sv_update();
+            sv_tick = lv_tick_get();
+        }
 
         uint32_t now = (uint32_t)time(NULL);
         if ((now - last_update_time) >= VIEW_UPDATE_SEC) {
@@ -2092,6 +2114,7 @@ void menu_loop(void)
              * The SYS pool mirror (clock, uptime, heartbeat) stays fresh for
              * REST/web consumers on every page. */
             sys_pool_update();
+            sv_second();                      /* a new pages file, trend samples: shown or not */
             update_active();
             nv_update();                      /* the network screens, while open */
             last_update_time = now;

@@ -149,6 +149,9 @@ meta-miniplc/tests/mqtt/run_host_test.sh                         # MQTT on the P
 meta-miniplc/tests/mqtt/host/stack.sh DIR                        # plc-firmware + both MQTT services on the PC, REST on :5080 (web: VITE_API_TARGET=http://127.0.0.1:5080)
 meta-miniplc/tests/hmi/build_shot.sh DIR                         # draw HMI tabs into pictures on the PC
 meta-miniplc/tests/about/run_host_test.sh                        # About data (versions, parts) and GET /api/system/about on the PC
+meta-miniplc/tests/screens/run_host_test.sh                      # Screens (user pages, design 05) on the PC: screens.json checks, REST
+meta-miniplc/tests/screens/run_hmi_test.sh                       # Screens on the display, on the PC: pictures, keypad, Yes/No, refusals (KEEP_OUT=DIR keeps them)
+python3 meta-miniplc/tests/screens/run_screens_test.py           # Screens on the Pi: pages, display, set PLC variables, refusals (swaps in a test program, puts yours back)
 meta-miniplc/tests/net/run_host_test.sh                          # network settings on the PC: module, flexidon-net (dry run), REST
 python3 meta-miniplc/tests/net/run_net_api_test.py               # network on the Pi: safe apply, Ethernet fixed and back, hotspot (~5 min)
 python3 meta-miniplc/tests/mqtt/run_mqtt_api_test.py             # MQTT REST + TLS on the Pi, test broker on the PC
@@ -203,13 +206,15 @@ Browser (:80) → nginx → /api/*  → plc-firmware (civetweb :5080)
 
 Touchscreen (miniplc-hmi, LVGL, DRM-first display init)
   └─ menu.c: status bar (network, PLC state, clock) + side menu: Overview / PLC / Screens (user
-       pages, not built yet) / Protocols (drop-down: Modbus, DLMS) / IoT / Settings / About
+       pages: screens_view.c, design 05) / Protocols (drop-down: Modbus, DLMS) / IoT / Settings / About
        Pages are cards of name-value rows; tag values always with a quality chip
        Settings > Network: net_view.c (Ethernet, Wi-Fi, hotspot, CAN shown, device name)
        Modbus, DLMS and PLC are only shown (modbus_view, dlms_view, plc_view); PLC run/stop/reset: plc_ctl
        (config file + pool), never by linking the poller
+       Screens buttons and inputs: "set plc.<var> <value>" through plc_ctl, only plc.*, Yes/No first
 
 plc-runtime (own process, real-time) GPIO + program scan; pool only through its exchange thread
+  └─ a "set" from the display: checked by the control thread, taken by the scan at its next start
 
 modbus-poller (own process) polls Modbus devices -> tags + MDCU_SYS_MBM_* status
 
@@ -295,7 +300,7 @@ web `/about/licenses`, `GET /api/system/licenses`) with the GPL source-code offe
 ### Config persistence
 
 Protocol and device config lives in `/etc/plc/` (`modbus_master.json`,
-`dlms_master.json` mode 0600, `mqtt.json` mode 0600 + TLS files in `mqtt/`, `sparkplug.json` mode 0600 + TLS files in `sparkplug/`, `ntp.json`, `tags.json`, `network.json` mode 0600; PLC: `plc/` with draft, applied program, versions, state). `plc-firmware` validates and writes
+`dlms_master.json` mode 0600, `mqtt.json` mode 0600 + TLS files in `mqtt/`, `sparkplug.json` mode 0600 + TLS files in `sparkplug/`, `ntp.json`, `tags.json`, `network.json` mode 0600; PLC: `plc/` with draft, applied program, versions, state; Screens: `screens.json` mode 0644 + pictures in `screens/`, read by the display once a second). `plc-firmware` validates and writes
 it via REST, then restarts the consumer: `modbus-poller` for Modbus, `dlms-poller` for
 DLMS, `mqtt-publisher` for MQTT JSON, `sparkplug-publisher` for Sparkplug B (never both), chronyd for NTP (`/etc/chrony.conf` is generated from `ntp.json`). Network: `flexidon-net`
 (`net-common/`, shared with the HMI) writes `/etc/network/interfaces`, resolv.conf, hostname

@@ -1,0 +1,134 @@
+/* Configuration > Screens (pages/Screens.jsx). The canvas uses the display's own colors
+ * (domain/screens.js LOOK), whatever the web theme: it shows what the display shows. */
+
+.scr-grid {
+  display: grid;
+  grid-template-columns: 150px minmax(0, 1fr) 300px;
+  gap: 1rem;
+  align-items: start;
+}
+@media (max-width: 1200px) {
+  .scr-grid { grid-template-columns: 130px minmax(0, 1fr); }
+  .scr-side { grid-column: 1 / -1; }
+}
+
+.scr-tools { padding: 0.75rem; }
+.scr-tool {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  width: 100%;
+  margin-bottom: 0.25rem;
+  padding: 0.35rem 0.5rem;
+  border: 1px solid var(--mdcu-border);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--mdcu-text);
+  font-size: 0.85rem;
+  text-align: left;
+  cursor: grab;
+}
+.scr-tool:hover:not(:disabled) { background: var(--mdcu-surface-2); }
+.scr-tool:disabled { opacity: 0.4; cursor: default; }
+
+.scr-center { min-width: 0; }
+.scr-canvas {
+  position: relative;
+  transform-origin: 0 0;
+  overflow: hidden;
+  border-radius: 4px;
+  outline: 1px solid var(--mdcu-border);
+  font-family: Montserrat, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  user-select: none;
+  touch-action: none;
+  background-image:
+    linear-gradient(rgba(255, 255, 255, 0.035) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(255, 255, 255, 0.035) 1px, transparent 1px);
+  background-size: 20px 20px;
+}
+.scr-canvas.preview { background-image: none; }
+
+.scr-obj {
+  position: absolute;
+  cursor: move;
+  outline: 1px dashed rgba(138, 146, 160, 0.35);
+}
+.scr-canvas.preview .scr-obj { outline: none; cursor: default; }
+.scr-obj.bad { outline: 1px dashed #f44336; }
+.scr-obj.sel { outline: 2px solid #3b9eff; z-index: 1000; }
+.scr-handle {
+  position: absolute;
+  right: -6px;
+  bottom: -6px;
+  width: 12px;
+  height: 12px;
+  background: #3b9eff;
+  border: 2px solid #12151a;
+  border-radius: 2px;
+  cursor: nwse-resize;
+}
+
+.scr-col { display: flex; flex-direction: column; gap: 2px; width: 100%; }
+.scr-row { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.scr-ell { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; min-width: 0; }
+.scr-chip {
+  font-size: 14px;
+  line-height: 1.2;
+  padding: 2px 8px;
+  border-radius: 10px;
+  white-space: nowrap;
+}
+.scr-inbox {
+  border: 1px solid #3b9eff;
+  border-radius: 6px;
+  padding: 4px 10px;
+}
+.scr-btn {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  border-radius: 8px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #fff;
+}
+.scr-btn-dot {
+  position: absolute;
+  top: -2px;
+  right: -2px;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+}
+.scr-pic {
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.scr-pic img { flex: none; }
+
+.scr-pagebar {
+  position: absolute;
+  left: 0;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  background: #1a1d23;
+  border-top: 1px solid #262b33;
+  color: #e6e8ee;
+  font-size: 16px;
+}
+.scr-pagebar span { margin-left: 12px; }
+.scr-pagebar button {
+  width: 72px;
+  height: 100%;
+  border: none;
+  background: transparent;
+  color: #3b9eff;
+  font-size: 24px;
+}
+.scr-pagebar button:disabled { color: #3b9eff; opacity: 1; }

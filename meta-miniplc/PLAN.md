@@ -140,8 +140,16 @@ poller stopped); the HMI tiles still have to be looked at on the touchscreen.
 - **Network screens**: the Automatic/Fixed, Wi-Fi and security switches showed the choice
   before the tap (LVGL sends a button matrix's VALUE_CHANGED on press, the checked mark moves
   on release); they now report on release (`LV_BUTTONMATRIX_CTRL_CLICK_TRIG`).
-- **Screens**: empty ("No screens set up"); the user pages (up to 128, objects designed on
-  the web page) are the next step and get their own design document.
+- **Screens**: the user's own pages, design `Docs/design/05-screens.md` (approved 2026-12-18),
+  all 8 steps done 2026-12-18. Up to 128 pages of 64 objects (Text, Number, Text value, Lamp,
+  Bar, Gauge, Trend, Picture, Button, Number input) in `/etc/plc/screens.json`, pictures in
+  `/etc/plc/screens/`. Made on the web page under Configuration > Screens (below PLC): drag
+  and drop on a 716 x 400 canvas with live values, preview, save to device. Buttons and inputs
+  change only `plc.*` variables of the running program, with limits and a Yes/No question,
+  through plc-runtime's new `set` command. Results and what turned out differently: design §13.
+  plc-runtime r2, plc-firmware r24, miniplc-hmi r36, lvgl r7 (fonts 32 and 48), mini-plc-web r15.
+  On the Pi: `tests/screens/run_screens_test.py` 26/26; jitter gate (`--runtime`, 3 min) passed,
+  latest start 246 us, no missed cycle.
 - `miniplc-hmi` r35. Pictures on the PC: `tests/hmi/hmi_shot DIR 2 0 1 2 3 7 4 5 6 8`.
 - On the Pi (2026-12-18): checked by hand on the touchscreen. Jitter test passed: probe all
   loads, worst start 0.16 ms; plc-runtime 2 min, 12,476 cycles, late max 0.26 ms, none missed.

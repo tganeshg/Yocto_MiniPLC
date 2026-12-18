@@ -25,9 +25,11 @@ add_executable(plc_firmware
     api/rest_mqtt.c
     api/rest_about.c
     api/rest_netcfg.c
+    api/rest_screens.c
     flexidon_about.c
     flexidon_net.c
     mqtt_config.c
+    screens_config.c
     plc_shm.c
     config/device_config.c
     core/ntp_watch.c

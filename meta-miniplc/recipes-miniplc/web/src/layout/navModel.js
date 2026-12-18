@@ -11,7 +11,7 @@
  *
  * Top-level model:
  *   Overview | Configuration | Status | Tags | Settings | About
- *   - Configuration holds the protocol groups + PLC (everything you set up).
+ *   - Configuration holds the protocol groups, PLC and Screens (everything you set up).
  *   - Status will list only *configured* protocols' live status (empty today).
  *   - Tags = every value on the device, whichever driver it comes from.
  *   - Settings = general system (network / Ethernet-IP, RTC clock, ...).
@@ -54,6 +54,7 @@ export const NAV_MENU = [
         ],
       },
       { to: "/plc", label: "PLC", icon: "bi-diagram-3" },
+      { to: "/screens", label: "Screens", icon: "bi-display" },
     ],
   },
   { to: "/status", label: "Status", icon: "bi-activity" },

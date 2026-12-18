@@ -138,6 +138,20 @@ static void take_pending(void)
     atomic_store(&rt.shm->safe_hold, hold);
 }
 
+/* A value set from outside (rt_set_t): a few loads when there is none. */
+static void take_set(rt_prog_t *p)
+{
+    uint32_t req = atomic_load_explicit(&rt.set_req, memory_order_acquire);
+    if (req == atomic_load_explicit(&rt.set_done, memory_order_relaxed)) return;
+    if (rt.set.p == p) {
+        rt.set.old = p->x.cell[rt.set.cell];
+        p->x.cell[rt.set.cell] = rt.set.v;
+    } else {
+        rt.set.p = NULL;
+    }
+    atomic_store_explicit(&rt.set_done, req, memory_order_release);
+}
+
 static void handle_requests(rt_prog_t *p)
 {
     if (atomic_exchange(&rt.want_reset, 0) && atomic_load(&rt.state) == PLC_FAULT) {
@@ -193,7 +207,10 @@ void *rt_scan_thread(void *arg)
             if (atomic_load(&rt.state) == PLC_RUN) set_fault(p, PLC_FAULT_IO);
         }
         bool running = atomic_load(&rt.state) == PLC_RUN && p;
-        if (running) run_program(p, di, &dout, t0);
+        if (running) {
+            take_set(p);
+            run_program(p, di, &dout, t0);
+        }
         if (atomic_load(&rt.state) != PLC_RUN) dout = safe_out(p, dout);
         if (rt.gpio_ok && (dout != written || ++since_write >= 100)) {
             if (plc_io_write(dout) == 0) { written = dout; since_write = 0; }

@@ -1,10 +1,10 @@
 SUMMARY = "Mini PLC firmware — REST API, tag registry, PLC projects (civetweb)"
-PR = "r23"
+PR = "r24"
 HOMEPAGE = "https://github.com/"
 LICENSE = "MIT"
 LIC_FILES_CHKSUM = "file://${COMMON_LICENSE_DIR}/MIT;md5=0835ade698e0bcf8506ecda2f7b4f302"
 
-FILESEXTRAPATHS:prepend := "${THISDIR}/../plc-firmware-src:${THISDIR}/files:${THISDIR}/../dlms-common:${THISDIR}/../modbus-common:${THISDIR}/../mqtt-common:${THISDIR}/../plc-runtime/files:${THISDIR}/../about-common:${THISDIR}/../net-common:"
+FILESEXTRAPATHS:prepend := "${THISDIR}/../plc-firmware-src:${THISDIR}/files:${THISDIR}/../dlms-common:${THISDIR}/../modbus-common:${THISDIR}/../mqtt-common:${THISDIR}/../plc-runtime/files:${THISDIR}/../about-common:${THISDIR}/../net-common:${THISDIR}/../screens-common:"
 
 SRC_URI = " \
     file://CMakeLists.txt \
@@ -34,6 +34,8 @@ SRC_URI = " \
     file://api/rest_about.h \
     file://api/rest_netcfg.c \
     file://api/rest_netcfg.h \
+    file://api/rest_screens.c \
+    file://api/rest_screens.h \
     file://flexidon_net.c \
     file://flexidon_net.h \
     file://flexidon_net_cli.c \
@@ -44,6 +46,8 @@ SRC_URI = " \
     file://flexidon_about.h \
     file://mqtt_config.c \
     file://mqtt_config.h \
+    file://screens_config.c \
+    file://screens_config.h \
     file://plc_shm.c \
     file://plc_shm.h \
     file://plc_image.h \

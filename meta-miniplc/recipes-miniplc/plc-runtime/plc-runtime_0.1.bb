@@ -2,7 +2,7 @@ SUMMARY = "FlexiDon iX PLC runtime and compiler"
 DESCRIPTION = "plc-runtime executes the applied PLC program at a constant cycle time \
 in a real-time process of its own. plc-compiler checks, builds, tests and simulates \
 projects for plc-firmware. Design: Docs/design/02-plc.md"
-PR = "r1"
+PR = "r2"
 LICENSE = "MIT"
 LIC_FILES_CHKSUM = "file://${COMMON_LICENSE_DIR}/MIT;md5=0835ade698e0bcf8506ecda2f7b4f302"
 

@@ -1,6 +1,7 @@
 /**
  * @file plc_ctl.h
- * Commands to plc-runtime ("run", "stop", "reset") from the touchscreen. The answer
+ * Commands to plc-runtime ("run", "stop", "reset", and "set" / "toggle" of a PLC
+ * variable from Screens) from the touchscreen. The answer
  * can take seconds, so a thread waits for it and the screen never does.
  */
 #ifndef PLC_CTL_H

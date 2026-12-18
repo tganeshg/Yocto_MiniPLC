@@ -16,6 +16,7 @@ import { NAV_LEAVES } from "./layout/navModel.js";
 
 // The PLC editor is large: loaded only when its page is opened.
 const Plc = lazy(() => import("./pages/Plc.jsx"));
+const Screens = lazy(() => import("./pages/Screens.jsx"));
 
 // Implemented pages keyed by route --- everything else falls back to the
 // roadmap placeholder until its section is built.
@@ -28,6 +29,7 @@ const PAGES = {
   "/status": <Status />,
   "/tags": <Tags />,
   "/plc": <Suspense fallback={<div className="text-secondary small">Loading…</div>}><Plc /></Suspense>,
+  "/screens": <Suspense fallback={<div className="text-secondary small">Loading…</div>}><Screens /></Suspense>,
   "/settings": <Settings />,
   "/about": <About />,
 };

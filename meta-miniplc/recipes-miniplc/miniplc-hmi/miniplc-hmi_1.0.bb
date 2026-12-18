@@ -1,12 +1,12 @@
 SUMMARY = "MiniPLC LVGL local HMI (framebuffer)"
-PR = "r35"
+PR = "r36"
 LICENSE = "MIT"
 LIC_FILES_CHKSUM = "file://${COMMON_LICENSE_DIR}/MIT;md5=0835ade698e0bcf8506ecda2f7b4f302"
 
 # dlms_config / modbus_config (JSON parsers only) are shared with the pollers.
 # They live in their own dirs so nothing else there (e.g. another
 # CMakeLists.txt) can shadow this recipe's files.
-FILESEXTRAPATHS:prepend := "${THISDIR}/../dlms-common:${THISDIR}/../modbus-common:${THISDIR}/../mqtt-common:${THISDIR}/../about-common:${THISDIR}/../net-common:"
+FILESEXTRAPATHS:prepend := "${THISDIR}/../dlms-common:${THISDIR}/../modbus-common:${THISDIR}/../mqtt-common:${THISDIR}/../about-common:${THISDIR}/../net-common:${THISDIR}/../screens-common:"
 
 SRC_URI = "file://CMakeLists.txt \
            file://main.c \
@@ -34,6 +34,10 @@ SRC_URI = "file://CMakeLists.txt \
            file://mqtt_view.h \
            file://net_view.c \
            file://net_view.h \
+           file://screens_view.c \
+           file://screens_view.h \
+           file://screens_config.c \
+           file://screens_config.h \
            file://mqtt_config.c \
            file://mqtt_config.h \
            file://miniplc-hmi.service \

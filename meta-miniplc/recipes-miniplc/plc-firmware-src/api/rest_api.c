@@ -11,6 +11,7 @@
 #include "rest_health.h"
 #include "rest_about.h"
 #include "rest_mqtt.h"
+#include "rest_screens.h"
 #include "rest_util.h"
 
 #include "config/device_config.h"
@@ -1912,6 +1913,7 @@ struct mg_context *rest_api_start(DeviceConfig *cfg)
     rest_health_register(ctx);
     rest_about_register(ctx);
     rest_mqtt_register(ctx);
+    rest_screens_register(ctx);
     mg_set_request_handler(ctx, "/api/hmi/status", handle_hmi_status, NULL);
     mg_set_request_handler(ctx, "/api/hmi/reload", handle_hmi_reload, NULL);
 

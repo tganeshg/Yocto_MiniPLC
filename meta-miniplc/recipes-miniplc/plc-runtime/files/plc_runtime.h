@@ -26,6 +26,16 @@ typedef struct {
     uint32_t   do_mask;
 } rt_prog_t;
 
+/* A value for one PLC variable from outside (design 05 §7: Screens on the display).
+ * One at a time: control fills it and raises set_req; the scan takes it at the start
+ * of its next cycle, keeps the old value and sets set_done = set_req. p = NULL after: the
+ * program was changed in between and nothing was written. */
+typedef struct {
+    const rt_prog_t *p;
+    uint16_t   cell;
+    plc_cell_t v, old;
+} rt_set_t;
+
 typedef struct {
     plc_shm_t *shm;
     _Atomic(rt_prog_t *) cur;          /* set by the scan thread only */
@@ -35,6 +45,8 @@ typedef struct {
     _Atomic uint32_t want;             /* plc_state_t asked for by control */
     _Atomic uint32_t want_reset, clear_stats;
     _Atomic uint32_t exchanges;        /* counts passes of the exchange thread */
+    rt_set_t         set;              /* see rt_set_t */
+    _Atomic uint32_t set_req, set_done;
     _Atomic int64_t  beat_ns;
     _Atomic uint32_t di, dout;
     _Atomic uint32_t cycle_us;

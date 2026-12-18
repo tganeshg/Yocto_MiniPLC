@@ -1,6 +1,7 @@
 /*
  * Commands from plc-firmware over a Unix socket, one line each, reply "ok" or
- * "error <message>": run, stop, reset, clearstats, apply, ping.
+ * "error <message>": run, stop, reset, clearstats, apply, ping, and
+ * "set <plc.variable> <value>" (from the display's Screens, design 05 §7).
  * Also keeps the run state and the retained variables on disk.
  */
 #define _GNU_SOURCE
@@ -12,6 +13,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
@@ -171,6 +173,70 @@ static bool wait_state(uint32_t s)
     return false;
 }
 
+/* ===== a value from outside ============================================ */
+
+static void cell_text(plc_type_t t, plc_cell_t c, char *s, size_t n)
+{
+    if (plc_type_is_float(t)) snprintf(s, n, "%.15g", c.f);
+    else if (t == PLC_T_BOOL) snprintf(s, n, "%s", c.i ? "TRUE" : "FALSE");
+    else snprintf(s, n, "%lld", (long long)c.i);
+}
+
+/* "set plc.x 4.2": only a PLC variable of the program running, one value, within its
+ * type. Written by the scan at the start of its next cycle; the program may write it
+ * again in that same cycle (then it has no effect, as on any PLC). */
+static void cmd_set(const char *args, char *out, size_t n)
+{
+    char name[PLC_ID_LEN], val[64], *end;
+    if (sscanf(args, "%63s %63s", name, val) != 2) { snprintf(out, n, "error use: set plc.<name> <value>\n"); return; }
+    if (strncmp(name, "plc.", 4) != 0) { snprintf(out, n, "error only PLC variables (plc.*) can be set\n"); return; }
+    rt_prog_t *p = atomic_load(&rt.cur);
+    if (!p) { snprintf(out, n, "error there is no program\n"); return; }
+    const plc_sym_t *s = NULL;
+    for (uint32_t i = 0; i < p->x.img.hdr.n_syms && !s; i++)
+        if (!strcasecmp(p->x.img.syms[i].name, name)) s = &p->x.img.syms[i];   /* IEC names ignore case; tags are lower case */
+    if (!s || s->type >= PLC_T_COUNT) { snprintf(out, n, "error the program has no variable %s\n", name); return; }
+    if (s->count != 1) { snprintf(out, n, "error %s is an array\n", name); return; }
+    if (atomic_load(&rt.state) != PLC_RUN) { snprintf(out, n, "error the PLC is not running\n"); return; }
+
+    errno = 0;
+    double x = strtod(val, &end);
+    if (*end || errno == ERANGE || x != x || x - x != 0) { snprintf(out, n, "error %s is not a number\n", val); return; }
+    plc_type_t t = (plc_type_t)s->type;
+    static const double lo[] = { 0, -32768, 0, -2147483648.0, 0, -9007199254740992.0, -3.4e38, -1.7e308, -2147483648.0 };
+    static const double hi[] = { 1, 32767, 65535, 2147483647.0, 4294967295.0, 9007199254740992.0, 3.4e38, 1.7e308, 2147483647.0 };
+    plc_cell_t v;
+    if (plc_type_is_float(t)) {
+        if (x < lo[t] || x > hi[t]) { snprintf(out, n, "error %s takes %g to %g\n", name, lo[t], hi[t]); return; }
+        v.f = t == PLC_T_REAL ? (double)(float)x : x;
+    } else {
+        if (x != (double)(int64_t)x) { snprintf(out, n, "error %s takes whole numbers\n", name); return; }
+        if (x < lo[t] || x > hi[t]) {
+            if (t == PLC_T_BOOL) snprintf(out, n, "error %s takes 0 or 1\n", name);
+            else snprintf(out, n, "error %s takes %.0f to %.0f\n", name, lo[t], hi[t]);
+            return;
+        }
+        v.i = (int64_t)x;
+    }
+
+    rt.set = (rt_set_t){ .p = p, .cell = s->cell, .v = v };
+    uint32_t req = atomic_load(&rt.set_req) + 1;
+    atomic_store_explicit(&rt.set_req, req, memory_order_release);
+    for (int i = 0; i < 1000 && atomic_load_explicit(&rt.set_done, memory_order_acquire) != req; i++) pause_ms(1);
+    if (atomic_load_explicit(&rt.set_done, memory_order_acquire) != req) {
+        /* not taken: the PLC stopped in between, or the scan hangs. Take it back. */
+        atomic_store_explicit(&rt.set_done, req, memory_order_release);
+        snprintf(out, n, "error the PLC did not take the value; it is %s\n",
+                 atomic_load(&rt.state) == PLC_RUN ? "not answering" : "not running");
+        return;
+    }
+    if (!rt.set.p) { snprintf(out, n, "error the program was changed; try again\n"); return; }
+    char a[40], b[40];
+    cell_text(t, v, a, sizeof(a));
+    cell_text(t, rt.set.old, b, sizeof(b));
+    fprintf(stderr, "[PLC] %s set to %s (was %s)\n", name, a, b);
+}
+
 static void command(char *cmd, char *out, size_t n)
 {
     char err[160] = "";
@@ -193,6 +259,8 @@ static void command(char *cmd, char *out, size_t n)
         if (!wait_state(PLC_STOP)) snprintf(out, n, "error the scan does not respond\n");
     } else if (!strcmp(cmd, "clearstats")) {
         atomic_store(&rt.clear_stats, 1);
+    } else if (!strncmp(cmd, "set ", 4)) {
+        cmd_set(cmd + 4, out, n);
     } else if (!strcmp(cmd, "apply")) {
         char path[256];
         snprintf(path, sizeof(path), "%s/applied.img", dir());
@@ -217,7 +285,7 @@ int rt_control(void)
         if (poll(&p, 1, 500) > 0) {
             int c = accept4(ls, NULL, NULL, SOCK_CLOEXEC);
             struct timeval tv = { .tv_sec = 2 };
-            char cmd[64], out[200];
+            char cmd[192], out[200];
             if (c >= 0) {
                 setsockopt(c, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
                 setsockopt(c, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));

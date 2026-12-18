@@ -24,13 +24,13 @@
 #endif
 
 static _Atomic int s_state;           /* pc_state_t; the texts belong to the thread while PC_BUSY */
-static char s_cmd[16], s_msg[120];
+static char s_cmd[160], s_msg[120];   /* "set plc.<name> <value>" (Screens) */
 
 static pc_state_t talk(void)
 {
     struct sockaddr_un a = { .sun_family = AF_UNIX };
     struct timeval tv = { .tv_sec = PLC_CTL_TIMEOUT_S };
-    char line[24], buf[sizeof(s_msg)];
+    char line[sizeof(s_cmd) + 2], buf[sizeof(s_msg)];
     size_t len = 0;
     snprintf(a.sun_path, sizeof(a.sun_path), "%s", PLC_SOCKET);
     snprintf(s_msg, sizeof(s_msg), "the PLC does not answer");

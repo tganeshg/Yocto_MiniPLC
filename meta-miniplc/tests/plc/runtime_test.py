@@ -110,8 +110,9 @@ def main():
         check("run without a program", cmd("run").startswith("error"), "")
         check("unknown command", cmd("xx").startswith("error"), "")
         V = lambda n, t, **k: {"name": n, "type": t, **k}
-        G = [V("level", "REAL"), V("count", "DINT", retain=True)]
-        main_src = "io.do1 := io.di1; io.do2 := TRUE; count := count + 1; level := modbus1.temp; %R7000 := 77; n := n + 1;"
+        G = [V("level", "REAL"), V("count", "DINT", retain=True), V("sp", "REAL"), V("sw", "BOOL"), V("u", "UINT"), V("arr", "INT[2]"), V("MixedCase", "DINT")]
+        main_src = ("io.do1 := io.di1; io.do2 := TRUE; count := count + 1; level := modbus1.temp; %R7000 := 77; n := n + 1;"
+                    " io.do3 := sw; %R7001 := u; arr[0] := 1;")
         rep = build(main_src, [V("n", "DINT")], G, outputs={"hold": [False, True, False, False]})
         check("apply", cmd("apply") == "ok", "")
         check("still stopped, outputs off", status()["state"] == 0 and do() == 0, status())
@@ -136,6 +137,26 @@ def main():
         di(1)
         check("io tag", wait(lambda: tool("get", "io.di1") == "1 good" and tool("get", "io.do1") == "1 good"), tool("get", "io.di1"))
 
+        print("  set from the display (design 05)")
+        cell_of = lambda nm: [y["cell"] for y in rep["symbols"] if y["name"] == nm][0]
+        real = lambda nm: struct.unpack("<d", struct.pack("<q", int(tool("cell", cell_of(nm)))))[0]
+        check("set a REAL", cmd("set plc.sp 4.2") == "ok" and abs(real("plc.sp") - 4.2) < 1e-6, real("plc.sp"))
+        check("set a BOOL: the program uses it", cmd("set plc.sw 1") == "ok" and wait(lambda: do() & 4), do())
+        check("set a UINT: the program uses it", cmd("set plc.u 65535") == "ok" and wait(lambda: tool("reg", 7001) == "65535"), tool("reg", 7001))
+        for c, want in [("set plc.sw 2", "plc.sw takes 0 or 1"), ("set plc.u -1", "plc.u takes 0 to 65535"),
+                        ("set plc.u 1.5", "plc.u takes whole numbers"), ("set plc.sp 1e39", "plc.sp takes"),
+                        ("set plc.sp abc", "abc is not a number"), ("set plc.sp nan", "nan is not a number"),
+                        ("set plc.nothing 1", "the program has no variable plc.nothing"), ("set plc.arr 1", "plc.arr is an array"),
+                        ("set io.do1 1", "only PLC variables"), ("set P_ST.n 5", "only PLC variables"), ("set plc.sp", "use: set")]:
+            r = cmd(c)
+            check(f"refused: {c}", r == "error " + want or (r.startswith("error " + want)), r)
+        check("a name in mixed case, by its tag (lower case)", cmd("set plc.mixedcase -7") == "ok" and int(tool("cell", cell_of("plc.MixedCase"))) == -7,
+              (cmd("set plc.mixedcase -7"), tool("cell", cell_of("plc.MixedCase"))))
+        check("refusals change nothing", tool("reg", 7001) == "65535" and abs(real("plc.sp") - 4.2) < 1e-6, (tool("reg", 7001), real("plc.sp")))
+        log = open(D + "/log").read()
+        check("each change is logged with the old value", "[PLC] plc.sp set to 4.19999980926514 (was 0)" in log and "[PLC] plc.sw set to TRUE (was FALSE)" in log, log[-400:])
+        check("and back", cmd("set plc.sw 0") == "ok" and wait(lambda: not do() & 4), do())
+
         print("  stop and hold")
         check("stop", cmd("stop") == "ok" and status()["state"] == 0, status())
         check("io.do1 off, io.do2 held", wait(lambda: do() == 2), do())
@@ -143,6 +164,7 @@ def main():
         c0 = float(tool("get", "plc.count").split()[0])
         check("PLC tags go stale when stopped", tool("get", "plc.level").endswith("stale"), tool("get", "plc.level"))
         check("I/O tags stay good", tool("get", "io.di1") == "1 good", tool("get", "io.di1"))
+        check("set while stopped: refused", cmd("set plc.sp 1") == "error the PLC is not running", cmd("set plc.sp 1"))
         cmd("run")
         time.sleep(0.1)
         check("restart resets values", int(tool("cell", n_cell)) < 30, tool("cell", n_cell))
