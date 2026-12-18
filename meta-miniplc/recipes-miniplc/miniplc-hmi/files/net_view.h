@@ -31,4 +31,15 @@ void nv_update(void);
 /* For the Settings tile: value Ethernet's address, sub "automatic, Wi-Fi off". */
 void nv_summary(char *value, size_t vn, char *sub, size_t sn);
 
+/* For the status bar and the Overview: what Ethernet and Wi-Fi do now. */
+typedef struct {
+    bool eth_link;                  /* cable in (carrier) */
+    char eth_ip[16];                /* "" without an address */
+    int  wifi;                      /* fxn_wifi_t: 0 off, 1 network, 2 hotspot */
+    char wifi_ip[16];               /* "" while not connected / hotspot not up */
+    char ssid[33];                  /* the network (wifi 1) */
+    char name[64];                  /* device name */
+} nv_status_t;
+void nv_status(nv_status_t *s);
+
 #endif

@@ -862,3 +862,16 @@ void nv_summary(char *value, size_t vn, char *sub, size_t sn)
     snprintf(sub, sn, "%s, Wi-Fi %s", c.eth.dhcp ? "automatic" : "fixed",
              c.wifi == FXN_WIFI_CLIENT ? c.ssid : c.wifi == FXN_WIFI_HOTSPOT ? "hotspot" : "off");
 }
+
+void nv_status(nv_status_t *s)
+{
+    fxn_config_t c;
+    memset(s, 0, sizeof(*s));
+    fxn_load(fxn_root(), &c);
+    s->eth_link = read_int("/sys/class/net/eth0/carrier") == 1;
+    if (!if_ipv4("eth0", s->eth_ip, sizeof(s->eth_ip), NULL, 0)) s->eth_ip[0] = '\0';
+    s->wifi = (int)c.wifi;
+    if (c.wifi == FXN_WIFI_OFF || !if_ipv4("wlan0", s->wifi_ip, sizeof(s->wifi_ip), NULL, 0)) s->wifi_ip[0] = '\0';
+    snprintf(s->ssid, sizeof(s->ssid), "%s", c.ssid);
+    snprintf(s->name, sizeof(s->name), "%s", c.hostname[0] ? c.hostname : FXN_HOSTNAME);
+}

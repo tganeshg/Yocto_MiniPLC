@@ -123,6 +123,25 @@ poller stopped); the HMI tiles still have to be looked at on the touchscreen.
 
 ---
 
+## Display layout (2026-12-18)
+
+- **Layout**: a 40 px status bar (logo, name, Ethernet, Wi-Fi, PLC state chip, clock) and an
+  84 px side menu replace the 60 px header and the top tabs; pages get 716 x 440.
+- **Side menu**: Overview, PLC, Screens, Protocols, IoT, Settings, About. Protocols is one
+  page with a drop-down (Modbus, DLMS, each with its state); the last choice stays.
+- **Pages**: cards with rows of name and value; every tag value has a quality chip (good,
+  stale, bad). Settings and About are lists.
+- **Overview** stays as it was (device card, three dials, network, protocol status, fieldbus
+  below), only fitted to the narrower page.
+- **PLC**: Run, Stop and Reset on the page open the same PLC mode dialog as before.
+- **Screens**: empty ("No screens set up"); the user pages (up to 128, objects designed on
+  the web page) are the next step and get their own design document.
+- `miniplc-hmi` r33. Pictures on the PC: `tests/hmi/hmi_shot DIR 2 0 1 2 3 7 4 5 6`.
+- On the Pi (2026-12-18): checked by hand on the touchscreen. Jitter test passed: probe all
+  loads, worst start 0.16 ms; plc-runtime 2 min, 12,476 cycles, late max 0.26 ms, none missed.
+
+---
+
 ## Versions and the About screens (2026-12-13, product version 1.2.0)
 
 - **One product version**, `FLEXIDON_VERSION` in `conf/layer.conf` (now 1.2.0). Raise it for
@@ -782,7 +801,8 @@ environment variables.
 
 ### Application — `recipes-miniplc/miniplc-hmi/files/`
 - `main.c` — DRM-first display init, evdev touch attach
-- `menu.c/h` — tabbed UI, modbus integration, Overview redesign + Fieldbus
+- `menu.c/h` — status bar, side menu and every page (cards of rows, quality chips)
+- `net_view.c/h` — the network screens, and `nv_status()` for the status bar and Overview
 - `flexidon_logo.c` — compiled-in ARGB8888 brand logo (LVGL has no PNG decoder)
 - `modbus_view.c/h` — read-only view of the Modbus master (polling: `recipes-miniplc/modbus-poller/`)
 - `dlms_view.c/h` — read-only DLMS view (config file + pool)

@@ -1,5 +1,5 @@
 /* Draws tabs of the real HMI (menu.c) into picture files, no panel needed.
- * hmi_shot OUT_DIR SECONDS TAB...   tab numbers as in MAIN_MENU_ID, e.g. 4 = IoT;
+ * hmi_shot OUT_DIR SECONDS TAB...   page numbers as in MAIN_MENU_ID, e.g. 4 = IoT; 7 Protocols with DLMS;
  * the network screens (net_view.c): 10 list, 11 Ethernet, 12 Wi-Fi, 13 CAN, 14 device
  * name, 15 Ethernet with the keyboard open. */
 #include "menu.c"
@@ -42,11 +42,25 @@ int main(int argc, char **argv)
                 lv_timer_handler();
                 usleep(50000);
             }
+        } else if (tab == 7) {                     /* Protocols, DLMS picked */
+            proto_sel = 1;
+            lv_dropdown_set_selected(pr_dd, 1);
+            lv_dropdown_set_text(pr_dd, proto_name[1]);
+            proto_show();
+            mmInst.current_mmId = mm_protocols_id;
+            lv_tabview_set_active(tabview, mm_protocols_id, LV_ANIM_OFF);
         } else if (tab < 0 || tab >= mm_count) continue;
-        else lv_tabview_set_active(tabview, (uint32_t)tab, LV_ANIM_OFF);
-        iot_update();
-        overview_update();
-        settings_update();
+        else {
+            if (tab == mm_protocols_id) {
+                proto_sel = 0;
+                lv_dropdown_set_selected(pr_dd, 0);
+                lv_dropdown_set_text(pr_dd, proto_name[0]);
+                proto_show();
+            }
+            mmInst.current_mmId = (uint32_t)tab;
+            lv_tabview_set_active(tabview, (uint32_t)tab, LV_ANIM_OFF);
+        }
+        update_active();
         for (int k = 0; k < 20; k++) { lv_timer_handler(); usleep(20000); }
         char path[512];
         snprintf(path, sizeof(path), "%s/hmi-tab%d.ppm", argv[1], tab);

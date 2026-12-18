@@ -202,8 +202,10 @@ Browser (:80) → nginx → /api/*  → plc-firmware (civetweb :5080)
                         → /*      → React/Vite SPA (polls /api/regs live)
 
 Touchscreen (miniplc-hmi, LVGL, DRM-first display init)
-  └─ menu.c tabs: Overview / PLC / Protocols (Modbus) / DLMS / IoT / Settings / About
-       Settings > NETWORK: net_view.c (Ethernet, Wi-Fi, hotspot, CAN shown, device name)
+  └─ menu.c: status bar (network, PLC state, clock) + side menu: Overview / PLC / Screens (user
+       pages, not built yet) / Protocols (drop-down: Modbus, DLMS) / IoT / Settings / About
+       Pages are cards of name-value rows; tag values always with a quality chip
+       Settings > Network: net_view.c (Ethernet, Wi-Fi, hotspot, CAN shown, device name)
        Modbus, DLMS and PLC are only shown (modbus_view, dlms_view, plc_view); PLC run/stop/reset: plc_ctl
        (config file + pool), never by linking the poller
 

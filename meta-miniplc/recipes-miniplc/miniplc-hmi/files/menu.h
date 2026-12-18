@@ -50,8 +50,8 @@ typedef enum
 {
     mm_overview_id,
     mm_plc_id,
-    mm_protocols_id,
-    mm_dlms_id,
+    mm_screens_id,          /* user-defined pages (designed on the web; later) */
+    mm_protocols_id,        /* Modbus, DLMS: picked with a drop-down on the page */
     mm_iot_id,
     mm_settings_id,
     mm_about_id,
@@ -60,8 +60,9 @@ typedef enum
 
 typedef struct
 {
-    uint32_t mmId;
-    char    *mmName;
+    uint32_t    mmId;
+    const char *mmName;
+    const char *mmIcon;     /* LV_SYMBOL_* above the name in the side menu */
 }MAIN_MENU;
 
 typedef struct
