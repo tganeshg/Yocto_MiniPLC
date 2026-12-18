@@ -1630,8 +1630,9 @@ static void iot_update(void)
 /*****************************
  *         SETTINGS
  *****************************/
-/* A row of the Settings list; cb: it can be tapped, with a > on the right. */
-static row_t setting_row(lv_obj_t *card, const char *key, const char *val, lv_event_cb_t cb)
+/* A row of the Settings list; cb: it can be tapped; arrow: with a > on the right
+ * (rows that open something). */
+static row_t setting_row(lv_obj_t *card, const char *key, const char *val, lv_event_cb_t cb, bool arrow)
 {
     row_t r = row_create(card, key, false);
     lv_obj_set_style_pad_ver(r.root, 13, 0);
@@ -1643,20 +1644,107 @@ static row_t setting_row(lv_obj_t *card, const char *key, const char *val, lv_ev
         lv_obj_set_style_bg_color(r.root, COL_TILE_PRESSED, LV_STATE_PRESSED);
         lv_obj_set_style_bg_opa(r.root, LV_OPA_COVER, LV_STATE_PRESSED);
         lv_obj_add_event_cb(r.root, cb, LV_EVENT_CLICKED, NULL);
-        ui_label(lv_obj_get_parent(r.val), LV_SYMBOL_RIGHT, font_normal, COL_ACCENT);
     }
+    if (arrow) ui_label(lv_obj_get_parent(r.val), LV_SYMBOL_RIGHT, font_normal, COL_ACCENT);
     return r;
+}
+
+/* ---- Restart: asks first, Yes restarts through /sbin/reboot (the shutdown scripts
+ * stop the PLC, the drivers and this HMI in order) ---- */
+static lv_obj_t *rb_root, *rb_yes, *rb_no, *rb_msg;
+
+static void reboot_close_cb(lv_event_t *e)
+{
+    (void)e;
+    if (!rb_root) return;
+    lv_obj_delete_async(rb_root);
+    rb_root = rb_yes = rb_no = rb_msg = NULL;
+}
+
+static void reboot_yes_cb(lv_event_t *e)
+{
+    (void)e;
+    if (!rb_root) return;
+    lv_obj_add_state(rb_yes, LV_STATE_DISABLED);
+    lv_obj_add_state(rb_no, LV_STATE_DISABLED);
+    fprintf(stderr, "[HMI] restart asked on the display\n");
+    sync();
+    pid_t pid = fork();
+    if (pid == 0) {
+        execl("/sbin/reboot", "reboot", (char *)NULL);
+        _exit(127);
+    }
+    if (pid < 0) {
+        ui_text(rb_msg, "Could not restart. Try again.");
+        set_text_col(rb_msg, COL_LED_RED);
+        lv_obj_remove_state(rb_yes, LV_STATE_DISABLED);
+        lv_obj_remove_state(rb_no, LV_STATE_DISABLED);
+        return;
+    }
+    ui_text(rb_msg, "Restarting...");
+}
+
+static lv_obj_t *reboot_button(lv_obj_t *parent, const char *txt, lv_color_t col, lv_event_cb_t cb)
+{
+    lv_obj_t *b = lv_button_create(parent);
+    lv_obj_set_size(b, 190, 56);
+    lv_obj_set_style_bg_color(b, col, 0);
+    lv_obj_set_style_bg_opa(b, LV_OPA_40, LV_STATE_DISABLED);
+    lv_obj_set_style_shadow_width(b, 0, 0);
+    lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, NULL);
+    lv_obj_t *l = ui_label(b, txt, font_normal, lv_color_white());
+    lv_obj_center(l);
+    return b;
+}
+
+static void reboot_ask_cb(lv_event_t *e)
+{
+    (void)e;
+    if (rb_root) return;
+
+    /* dimmed screen: nothing else can be touched meanwhile */
+    rb_root = lv_obj_create(lv_layer_top());
+    lv_obj_remove_style_all(rb_root);
+    lv_obj_set_size(rb_root, LV_HOR_RES, LV_VER_RES);
+    lv_obj_set_style_bg_color(rb_root, lv_color_black(), 0);
+    lv_obj_set_style_bg_opa(rb_root, LV_OPA_60, 0);
+    lv_obj_add_flag(rb_root, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_clear_flag(rb_root, LV_OBJ_FLAG_SCROLLABLE);
+
+    lv_obj_t *box = lv_obj_create(rb_root);
+    lv_obj_remove_style_all(box);
+    lv_obj_add_style(box, &style_card, 0);
+    lv_obj_set_style_pad_all(box, 20, 0);
+    lv_obj_set_size(box, 460, 250);
+    lv_obj_center(box);
+    lv_obj_clear_flag(box, LV_OBJ_FLAG_SCROLLABLE);
+
+    lv_obj_t *t = ui_label(box, "Restart the device?", font_large, COL_TEXT);
+    lv_obj_set_pos(t, 0, 0);
+    t = ui_label(box, "The PLC and all connections stop until the device has started again.",
+                 font_normal, COL_TEXT_MUTED);
+    lv_label_set_long_mode(t, LV_LABEL_LONG_WRAP);
+    lv_obj_set_width(t, 418);
+    lv_obj_set_pos(t, 0, 42);
+    rb_msg = ui_label(box, "", font_normal, COL_TEXT_MUTED);
+    lv_obj_set_pos(rb_msg, 0, 100);
+
+    rb_no  = reboot_button(box, "No", COL_TILE_BORDER, reboot_close_cb);
+    lv_obj_set_style_text_color(lv_obj_get_child(rb_no, 0), COL_TEXT, 0);
+    lv_obj_align(rb_no, LV_ALIGN_BOTTOM_LEFT, 0, 0);
+    rb_yes = reboot_button(box, "Yes, restart", lv_color_hex(0xb5402f), reboot_yes_cb);
+    lv_obj_align(rb_yes, LV_ALIGN_BOTTOM_RIGHT, 0, 0);
 }
 
 static void settings_create(lv_obj_t *parent)
 {
     card_t c = card_create(parent, PAD, PAD, PAGE_W - 2 * PAD, LV_SIZE_CONTENT, NULL);
-    st_network = setting_row(c.root, "Network", "", network_open_cb);
+    st_network = setting_row(c.root, "Network", "", network_open_cb, true);
     settings_update();
-    setting_row(c.root, "Time", "NTP", NULL);
+    setting_row(c.root, "Time", "NTP", NULL, false);
 
     /* Theme: tap the row to switch; the chosen one is lit */
-    st_theme = setting_row(c.root, "Theme", "", theme_toggle_event_cb);
+    st_theme = setting_row(c.root, "Theme", "", theme_toggle_event_cb, false);
     show(st_theme.val, false);
     lv_obj_t *v = lv_obj_get_parent(st_theme.val);
     st_dark  = chip_create(v);
@@ -1666,13 +1754,13 @@ static void settings_create(lv_obj_t *parent)
     chip_set(st_dark,  "Dark",  theme_dark ? COL_ACCENT : COL_LED_OFF);
     chip_set(st_light, "Light", theme_dark ? COL_LED_OFF : COL_ACCENT);
 
-    setting_row(c.root, "Logging", "info", NULL);
     static fxa_info_t about;                /* the version, as on About */
     fxa_read(fxa_root(), &about);
     char s[64];
     snprintf(s, sizeof(s), "%s, no updates yet", about.version[0] ? about.version : "unknown");
-    setting_row(c.root, "Update", s, NULL);
-    row_t r = setting_row(c.root, "Reboot", "", NULL);
+    setting_row(c.root, "Update", s, NULL, false);
+    row_t r = setting_row(c.root, "Restart device", "", reboot_ask_cb, true);
+    set_text_col(r.key, COL_LED_RED);
     row_flat(&r);
 }
 

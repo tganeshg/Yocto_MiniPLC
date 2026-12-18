@@ -1,5 +1,6 @@
 /* Draws tabs of the real HMI (menu.c) into picture files, no panel needed.
- * hmi_shot OUT_DIR SECONDS TAB...   page numbers as in MAIN_MENU_ID, e.g. 4 = IoT; 7 Protocols with DLMS;
+ * hmi_shot OUT_DIR SECONDS TAB...   page numbers as in MAIN_MENU_ID, e.g. 4 = IoT; 7 Protocols with DLMS; 8 Settings with
+ * the Restart question;
  * the network screens (net_view.c): 10 list, 11 Ethernet, 12 Wi-Fi, 13 CAN, 14 device
  * name, 15 Ethernet with the keyboard open. */
 #include "menu.c"
@@ -49,6 +50,10 @@ int main(int argc, char **argv)
             proto_show();
             mmInst.current_mmId = mm_protocols_id;
             lv_tabview_set_active(tabview, mm_protocols_id, LV_ANIM_OFF);
+        } else if (tab == 8) {                     /* Settings, the Restart question open */
+            mmInst.current_mmId = mm_settings_id;
+            lv_tabview_set_active(tabview, mm_settings_id, LV_ANIM_OFF);
+            reboot_ask_cb(NULL);
         } else if (tab < 0 || tab >= mm_count) continue;
         else {
             if (tab == mm_protocols_id) {

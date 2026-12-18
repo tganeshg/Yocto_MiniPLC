@@ -134,9 +134,15 @@ poller stopped); the HMI tiles still have to be looked at on the touchscreen.
 - **Overview** stays as it was (device card, three dials, network, protocol status, fieldbus
   below), only fitted to the narrower page.
 - **PLC**: Run, Stop and Reset on the page open the same PLC mode dialog as before.
+- **Settings**: Network, Time, Theme (tap to switch), Update, Restart device. Restart asks
+  Yes or No first, then runs `/sbin/reboot` (the shutdown scripts stop everything in order).
+  The Logging row (a fixed "info", never wired to anything) is gone.
+- **Network screens**: the Automatic/Fixed, Wi-Fi and security switches showed the choice
+  before the tap (LVGL sends a button matrix's VALUE_CHANGED on press, the checked mark moves
+  on release); they now report on release (`LV_BUTTONMATRIX_CTRL_CLICK_TRIG`).
 - **Screens**: empty ("No screens set up"); the user pages (up to 128, objects designed on
   the web page) are the next step and get their own design document.
-- `miniplc-hmi` r33. Pictures on the PC: `tests/hmi/hmi_shot DIR 2 0 1 2 3 7 4 5 6`.
+- `miniplc-hmi` r35. Pictures on the PC: `tests/hmi/hmi_shot DIR 2 0 1 2 3 7 4 5 6 8`.
 - On the Pi (2026-12-18): checked by hand on the touchscreen. Jitter test passed: probe all
   loads, worst start 0.16 ms; plc-runtime 2 min, 12,476 cycles, late max 0.26 ms, none missed.
 

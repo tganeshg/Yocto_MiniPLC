@@ -318,7 +318,9 @@ static lv_obj_t *seg(lv_obj_t *parent, const char *const *map, int n, int sel, l
 {
     lv_obj_t *bm = lv_buttonmatrix_create(parent);
     lv_buttonmatrix_set_map(bm, map);
-    lv_buttonmatrix_set_button_ctrl_all(bm, LV_BUTTONMATRIX_CTRL_CHECKABLE);
+    /* CLICK_TRIG: VALUE_CHANGED on release, after the checked mark moved. Without it
+     * LVGL sends it on press, and the callbacks would read the choice before. */
+    lv_buttonmatrix_set_button_ctrl_all(bm, LV_BUTTONMATRIX_CTRL_CHECKABLE | LV_BUTTONMATRIX_CTRL_CLICK_TRIG);
     lv_buttonmatrix_set_one_checked(bm, true);
     lv_buttonmatrix_set_button_ctrl(bm, (uint32_t)sel, LV_BUTTONMATRIX_CTRL_CHECKED);
     lv_obj_set_size(bm, 170 * n, 46);
