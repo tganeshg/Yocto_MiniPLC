@@ -7,7 +7,8 @@
  *   - a leaf  : { to, label, icon, end?, title? }    -> NavLink + Route (title: page
  *               heading when the label alone says too little)
  *   - a group : { label, icon, children: [node...] }  -> collapsible dropdown
- * Groups may nest (Configuration > Industrial Protocols > Modbus).
+ * Groups may nest (Configuration > Industrial Protocols > Factory Automation > Modbus).
+ * Group labels must be unique: the sidebar keeps each group's open state by label.
  *
  * Top-level model:
  *   Overview | Configuration | Status | Tags | Settings | About
@@ -26,16 +27,35 @@ export const NAV_MENU = [
       {
         label: "Industrial Protocols",
         icon: "bi-hdd-network",
+        // grouped by where each protocol is used; the page addresses stay flat
         children: [
-          { to: "/protocols/modbus", label: "Modbus", icon: "bi-hdd-network" },
-          { to: "/protocols/dlms", label: "DLMS / COSEM", icon: "bi-lightning-charge" },
-          { to: "/protocols/profinet", label: "PROFINET", icon: "bi-ethernet" },
-          { to: "/protocols/profibus", label: "PROFIBUS", icon: "bi-hdd-stack" },
-          { to: "/protocols/ethercat", label: "EtherCAT", icon: "bi-diagram-2" },
-          { to: "/protocols/ethernet-ip", label: "EtherNet/IP", icon: "bi-router" },
-          { to: "/protocols/iec104", label: "IEC 60870-5-104", icon: "bi-broadcast-pin" },
-          { to: "/protocols/iec102", label: "IEC 60870-5-102", icon: "bi-broadcast" },
-          { to: "/protocols/iec61850", label: "IEC 61850", icon: "bi-lightning" },
+          {
+            label: "Factory Automation",
+            icon: "bi-gear-wide-connected",
+            children: [
+              { to: "/protocols/modbus", label: "Modbus", icon: "bi-hdd-network" },
+              { to: "/protocols/profinet", label: "PROFINET", icon: "bi-ethernet" },
+              { to: "/protocols/profibus", label: "PROFIBUS", icon: "bi-hdd-stack" },
+              { to: "/protocols/ethercat", label: "EtherCAT", icon: "bi-diagram-2" },
+              { to: "/protocols/ethernet-ip", label: "EtherNet/IP", icon: "bi-router" },
+            ],
+          },
+          {
+            label: "Energy Metering",
+            icon: "bi-speedometer",
+            children: [
+              { to: "/protocols/dlms", label: "DLMS / COSEM", icon: "bi-lightning-charge" },
+              { to: "/protocols/iec102", label: "IEC 60870-5-102", icon: "bi-broadcast" },
+            ],
+          },
+          {
+            label: "Power Grid",
+            icon: "bi-plug",
+            children: [
+              { to: "/protocols/iec104", label: "IEC 60870-5-104", icon: "bi-broadcast-pin" },
+              { to: "/protocols/iec61850", label: "IEC 61850", icon: "bi-lightning" },
+            ],
+          },
         ],
       },
       {

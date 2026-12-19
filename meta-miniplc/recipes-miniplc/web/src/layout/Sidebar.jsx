@@ -43,7 +43,7 @@ function NavTree({ nodes, depth, openGroups, toggle, onNavigate }) {
           onClick={() => toggle(node.label)}
         >
           <i className={`bi ${node.icon}`} />
-          <span>{node.label}</span>
+          <span title={node.label}>{node.label}</span>
           <i className="bi bi-chevron-down mdcu-nav-caret" />
         </button>
         {openGroups[node.label] && (
@@ -67,7 +67,7 @@ function NavTree({ nodes, depth, openGroups, toggle, onNavigate }) {
         onClick={onNavigate}
       >
         <i className={`bi ${node.icon}`} />
-        <span>{node.label}</span>
+        <span title={node.label}>{node.label}</span>
       </NavLink>
     )
   );

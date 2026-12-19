@@ -195,6 +195,22 @@ body {
 .mdcu-nav-child {
   font-size: 0.88rem;
   padding: 0.42rem 0.6rem;
+  gap: 0.45rem;
+}
+.mdcu-nav-parent.mdcu-nav-child {
+  padding-right: 0.35rem;   /* the caret needs no space after it */
+}
+/* deeper levels (Industrial Protocols > Factory Automation > Modbus) indent less,
+ * so labels fit the sidebar on one line; a label that still does not fit ends in "…" */
+.mdcu-nav-sub .mdcu-nav-sub {
+  margin-left: 0.5rem;
+  padding-left: 0.35rem;
+}
+.mdcu-nav-child > span {
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 /* sidebar footer credit --- pinned to the bottom of the flex column */
